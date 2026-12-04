@@ -1,112 +1,186 @@
-import {useEffect,useState} from 'react';import {useLiveQuery} from 'dexie-react-hooks';
+import {createContext,useCallback,useContext,useEffect,useState} from 'react';import {useLiveQuery} from 'dexie-react-hooks';
 import {db,addTx,voidTx,ack,audit,adjust,seed,clearAll,syncNow} from './db';
-import {g,money,toMg,sign,fine,labour,held,over,alertText} from './lib';
+import {g,money,toMg,sign,fine,labour,held,over,alertText,LIMIT} from './lib';
 const SHOP={name:'KLOG Workshop',ar:'ورشة كلوج للذهب',phone:'+965 0000 0000',addr:'Hawally, Kuwait',cur:'KWD'};
-type Tab='home'|'worker'|'cust'|'bill'|'locker'|'stmt';
+type Page='home'|'workers'|'customers'|'bill'|'ledger';
+const karat=(p:number)=>({999:'24K',916:'22K',875:'21K',750:'18K'} as any)[p]||`${p/10}%`;
 const useAll=()=>({txs:useLiveQuery(()=>db.txs.orderBy('at').reverse().toArray(),[])||[],workers:useLiveQuery(()=>db.workers.toArray(),[])||[],
   custs:useLiveQuery(()=>db.customers.toArray(),[])||[],lock:useLiveQuery(()=>db.locker.toArray(),[])||[],alerts:useLiveQuery(()=>db.alerts.toArray(),[])||[]});
 const lockerOf=(txs:any[],lock:any[])=>{const live=txs.filter(t=>!t.voided);
   return {gross:lock.reduce((s,l)=>s+l.deltaMg,0)+live.reduce((s,t)=>s+sign(t.kind)*t.grossMg,0),fine:live.reduce((s,t)=>s+sign(t.kind)*t.fineMg,0)}};
 
-export default function App(){
-  const [tab,setTab]=useState<Tab>('home');const [billId,setBillId]=useState<string>('');
-  const queued=useLiveQuery(()=>db.outbox.where('synced').equals(0).count(),[])||0;
-  const [st,setSt]=useState('Offline Ready');
-  useEffect(()=>{const run=async()=>{try{setSt('Syncing...');const r=await syncNow();setSt(r==='synced'?'Synced ✓':r==='local'?'Offline Ready':`Offline (${queued} queued)`)}catch{setSt(`Offline (${queued} queued)`)}};
-    run();window.addEventListener('online',run);return()=>window.removeEventListener('online',run)},[queued]);
-  const tabs:[Tab,string][]=[['home','Dashboard'],['worker','Worker'],['cust','Customer'],['bill','Bill'],['locker','Locker'],['stmt','Statement']];
-  return <div className="max-w-5xl mx-auto p-3">
-    <div className="flex justify-between items-center noprint"><h1 className="text-gold text-xl font-bold">KLOG</h1>
-      <span className="text-xs bg-slate2 rounded-full px-3 py-1">{st}</span></div>
-    <nav className="flex gap-2 overflow-x-auto my-2 noprint">{tabs.map(([k,l])=><button key={k} onClick={()=>setTab(k)} className={`px-3 py-2 rounded-lg whitespace-nowrap ${tab===k?'btn':'bg-slate2'}`}>{l}</button>)}</nav>
-    {tab==='home'&&<Home go={setTab}/>}{tab==='worker'&&<Entry worker/>}
-    {tab==='cust'&&<Entry onSaved={id=>{setBillId(id);setTab('bill')}}/>}
-    {tab==='bill'&&<Bill id={billId} setId={setBillId}/>}{tab==='locker'&&<Locker/>}{tab==='stmt'&&<Stmt/>}
-  </div>}
+type Dlg={title:string;msg?:string;ok?:string;input?:string;onOk:(v:string)=>void};
+const Ui=createContext<{ask:(d:Dlg)=>void;toast:(m:string)=>void}>(null as any);
+const P:Record<string,string>={home:'M3 11l9-8 9 8M5 10v10h14V10',workers:'M17 21v-2a4 4 0 0 0-4-4H7a4 4 0 0 0-4 4v2M10 11a4 4 0 1 0 0-8 4 4 0 0 0 0 8M21 21v-2a4 4 0 0 0-3-3.9',
+  customers:'M3 7h18v13H3zM8 7V4h8v3',bill:'M6 2h12v20l-3-2-3 2-3-2-3 2zM9 8h6M9 12h6',ledger:'M3 4h18v16H3zM12 9a3 3 0 1 0 0 6 3 3 0 0 0 0-6',
+  gear:'M12 9a3 3 0 1 0 0 6 3 3 0 0 0 0-6M12 2v3M12 19v3M2 12h3M19 12h3',sun:'M12 7a5 5 0 1 0 0 10 5 5 0 0 0 0-10M12 1v2M12 21v2M1 12h2M21 12h2',
+  moon:'M21 13A9 9 0 1 1 11 3a7 7 0 0 0 10 10z',plus:'M12 5v14M5 12h14',warn:'M12 3l10 18H2zM12 10v5M12 18v.5'};
+const Ic=({n,s=22}:{n:string;s?:number})=><svg width={s} height={s} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round"><path d={P[n]}/></svg>;
+const NAV:[Page,string,string][]=[['home','Home','home'],['workers','Workers','workers'],['customers','Customers','customers'],['bill','Bill','bill'],['ledger','Locker & Stmt','ledger']];
+const Switch=({on,set}:{on:boolean;set:(b:boolean)=>void})=><button type="button" role="switch" aria-checked={on} className={`sw ${on?'on':''}`} onClick={()=>set(!on)}/>;
+const Field=({l,hint,children}:{l:string;hint?:string;children:any})=><label className="block"><div className="lbl mb-1.5">{l}</div>{children}{hint&&<div className="mut text-xs mt-1">{hint}</div>}</label>;
 
-function Home({go}:{go:(t:Tab)=>void}){
-  const {txs,workers,lock,alerts}=useAll();const [rng,setRng]=useState(0);
+export default function App(){
+  const [page,setPage]=useState<Page>('home');const [billId,setBillId]=useState('');const [dlg,setDlg]=useState<Dlg|null>(null);const [val,setVal]=useState('');
+  const [toast,setToast]=useState('');const [data,setData]=useState(false);const [fab,setFab]=useState(false);
+  const [theme,setTheme]=useState<string>(()=>{try{return localStorage.getItem('klog-theme')||'dark'}catch{return 'dark'}});
+  useEffect(()=>{document.documentElement.dataset.theme=theme;try{localStorage.setItem('klog-theme',theme)}catch{}
+    document.querySelector('meta[name=theme-color]')?.setAttribute('content',theme==='dark'?'#0F141A':'#F6F4EF')},[theme]);
+  const queued=useLiveQuery(()=>db.outbox.where('synced').equals(0).count(),[])||0;const [st,setSt]=useState('Offline Ready');
+  const sync=useCallback(async()=>{try{setSt('Syncing...');const r=await syncNow();setSt(r==='synced'?'Synced ✓':r==='local'?'Offline Ready':`Offline (${queued} queued)`)}catch{setSt(`Offline (${queued} queued)`)}},[queued]);
+  useEffect(()=>{sync();window.addEventListener('online',sync);return()=>window.removeEventListener('online',sync)},[sync]);
+  const ui={ask:(d:Dlg)=>{setVal('');setDlg(d)},toast:(m:string)=>{setToast(m);setTimeout(()=>setToast(''),2500)}};
+  const title=NAV.find(n=>n[0]===page)![1];
+  return <Ui.Provider value={ui}><div className="min-h-screen">
+    <header className="sticky top-0 z-30 h-14 flex items-center gap-3 px-4 md:px-6" style={{background:'var(--bg)',borderBottom:'1px solid var(--bd)'}}>
+      <div className="flex items-center gap-2"><div className="w-7 h-7 rounded-lg grid place-items-center font-bold text-sm" style={{background:'var(--gold)',color:'var(--ongold)'}}>K</div><b className="tracking-wide">KLOG</b></div>
+      <span className="mut hidden sm:inline">/ {title}</span><div className="flex-1"/>
+      <span className={`pill ${st.startsWith('Synced')?'ok':st.startsWith('Offline (')?'gold':''}`}><span style={{width:7,height:7,borderRadius:9,background:'currentColor'}}/>{st}</span>
+      <button className="btn2 !px-0 w-11" aria-label="Theme" onClick={()=>setTheme(theme==='dark'?'light':'dark')}><Ic n={theme==='dark'?'sun':'moon'} s={20}/></button>
+      <button className="btn2 !px-0 w-11" aria-label="Data & Sync" onClick={()=>setData(true)}><Ic n="gear" s={20}/></button></header>
+    <aside className="hidden md:flex flex-col gap-1 fixed left-0 top-14 bottom-0 w-56 p-3" style={{borderRight:'1px solid var(--bd)'}}>
+      {NAV.map(([k,l,i])=><button key={k} className={`nav ${page===k?'on':''}`} onClick={()=>setPage(k)}><Ic n={i}/>{l}</button>)}</aside>
+    <main className="md:pl-56 pb-28 md:pb-10"><div className="max-w-7xl mx-auto px-4 md:px-8 py-6">
+      {page==='home'&&<Home go={setPage}/>}{page==='workers'&&<Entry mode="worker"/>}
+      {page==='customers'&&<Entry mode="cust" onSaved={id=>{setBillId(id);setPage('bill')}}/>}
+      {page==='bill'&&<Bill id={billId} setId={setBillId}/>}{page==='ledger'&&<Ledger/>}</div></main>
+    <nav className="md:hidden fixed bottom-0 inset-x-0 z-30 grid grid-cols-5" style={{background:'var(--card)',borderTop:'1px solid var(--bd)',paddingBottom:'env(safe-area-inset-bottom)'}}>
+      {NAV.map(([k,l,i])=><button key={k} onClick={()=>setPage(k)} className="flex flex-col items-center justify-center gap-0.5 min-h-[60px] text-[11px] font-semibold" style={{color:page===k?'var(--gold2)':'var(--mut)',background:'none',border:0}}><Ic n={i} s={22}/>{k==='ledger'?'Locker':l}</button>)}</nav>
+    <div className="md:hidden fixed right-4 bottom-20 z-40 flex flex-col items-end gap-2">
+      {fab&&<><button className="btn2 shadow-lg" onClick={()=>{setPage('workers');setFab(false)}}>Worker Entry</button><button className="btn2 shadow-lg" onClick={()=>{setPage('customers');setFab(false)}}>Customer Entry</button></>}
+      <button className="btn !w-14 !h-14 !rounded-full !px-0 shadow-lg grid place-items-center" aria-label="Quick entry" onClick={()=>setFab(!fab)}><Ic n="plus" s={26}/></button></div>
+    {toast&&<div className="fixed left-1/2 -translate-x-1/2 bottom-24 md:bottom-8 z-50 pill ok !text-sm !py-2 !px-4 shadow-lg">{toast}</div>}
+    {dlg&&<Modal onClose={()=>setDlg(null)}><h3 className="text-lg font-semibold mb-1">{dlg.title}</h3>{dlg.msg&&<p className="mut mb-3">{dlg.msg}</p>}
+      {dlg.input!==undefined&&<textarea className="inp mb-3" rows={3} placeholder={dlg.input} value={val} onChange={e=>setVal(e.target.value)}/>}
+      <div className="flex gap-2 justify-end"><button className="btn2" onClick={()=>setDlg(null)}>Cancel</button><button className="btn" onClick={()=>{dlg.onOk(val);setDlg(null)}}>{dlg.ok||'Confirm'}</button></div></Modal>}
+    {data&&<Modal onClose={()=>setData(false)}><h3 className="text-lg font-semibold mb-3">Data &amp; Sync</h3>
+      <div className="card !p-4 mb-3"><div className="lbl">Status</div><div className="num mt-1">{st}</div><div className="mut text-sm">{queued} change(s) waiting to sync</div>
+        <button className="btn2 mt-3" onClick={sync}>Sync now</button></div>
+      <div className="card !p-4"><div className="lbl mb-2">Local data</div><div className="flex flex-wrap gap-2">
+        <button className="btn2" onClick={()=>ui.ask({title:'Reload sample data?',msg:'This replaces all local entries with demo data.',ok:'Reload',onOk:()=>{seed();setData(false)}})}>Reload sample data</button>
+        <button className="btn3 !border" style={{border:'1px solid var(--bad)'}} onClick={()=>ui.ask({title:'Erase all local data?',msg:'Customers, workers and every entry on this device will be removed.',ok:'Erase',onOk:()=>{clearAll();setData(false)}})}>Clear data</button></div></div>
+      <div className="flex justify-end mt-3"><button className="btn2" onClick={()=>setData(false)}>Close</button></div></Modal>}
+  </div></Ui.Provider>}
+
+function Modal({children,onClose}:{children:any;onClose:()=>void}){
+  return <div className="fixed inset-0 z-50 grid place-items-center p-4" style={{background:'rgba(8,11,15,.6)'}} onClick={onClose}>
+    <div className="card w-full max-w-md" onClick={e=>e.stopPropagation()}>{children}</div></div>}
+
+function Kpi({label,children,foot}:{label:string;children:any;foot?:any}){return <div className="card"><div className="lbl">{label}</div><div className="mt-2">{children}</div>{foot&&<div className="mt-3 pt-3 hr text-sm mut">{foot}</div>}</div>}
+const Big=({v,sub}:{v:string;sub?:string})=><><div className="num text-3xl font-semibold">{v}</div>{sub&&<div className="num mut text-sm mt-0.5">{sub}</div>}</>;
+
+function Home({go}:{go:(p:Page)=>void}){
+  const {ask,toast}=useContext(Ui);const {txs,workers,lock,alerts}=useAll();const [rng,setRng]=useState(0);
   const live=txs.filter(t=>!t.voided),L=lockerOf(txs,lock),sum=(k:string)=>live.filter(t=>t.kind===k).reduce((s,t)=>s+t.grossMg,0);
   const now=new Date(),from=[new Date(now.getFullYear(),now.getMonth(),now.getDate()),new Date(now.getTime()-((now.getDay()+6)%7)*864e5),new Date(now.getFullYear(),now.getMonth(),1)][rng];
   from.setHours(0,0,0,0);const inR=live.filter(t=>t.at>=from.getTime());
-  const sp=live.filter(t=>t.kind==='cust_out'&&t.special);const flagged=workers.filter(w=>over(held(txs,w.id).gross));
-  const open=alerts.filter(a=>!a.ackAt);
-  return <>
-    {open.map(a=>{const w=workers.find(w=>w.id===a.workerId);return <div key={a.id} className="bg-red-800 rounded-xl p-3 mb-2 flex justify-between items-center">
-      <div><b>⚠ &gt; 500g ALERT — {w?.name}</b><div className="n">{alertText(held(txs,a.workerId).gross)}</div></div>
-      <button className="btn" onClick={()=>{const n=prompt('Supervisor note');if(n!==null)ack(a.id,n)}}>Acknowledge</button></div>})}
-    <div className="card"><div className="text-gold">Gold in Locker</div><div className="n text-2xl">{g(L.gross)}</div><div className="n text-sm">24K eq {g(L.fine)}</div>
-      <button className="btn mt-2" onClick={()=>go('locker')}>Audit / Adjust</button></div>
-    <div className="card"><div className="text-gold">Workers Gold</div><div className="n">Out {g(sum('worker_out'))} • Back {g(sum('worker_in'))}</div><div>{flagged.length} active &gt;500g alerts</div>
-      {workers.map(w=>{const h=held(txs,w.id);return <div key={w.id} onClick={()=>go('worker')} className="flex justify-between py-1 border-t border-slate-600 cursor-pointer">
-        <span>{w.name}</span>{over(h.gross)?<span className="pulse2 n text-red-400">&gt;500g ALERT: {alertText(h.gross)}</span>:<span className="n">{g(h.gross)}</span>}</div>})}</div>
-    <div className="card"><div className="text-gold">Customers</div><div className="n">In {g(sum('cust_in'))} • Out {g(sum('cust_out'))}</div>
-      <div>Special Work: {sp.length} jobs / <span className="n">{g(sp.reduce((s,t)=>s+t.grossMg,0))}</span></div></div>
-    <div className="card"><div className="flex gap-2 mb-2">{['Day','Week','Month'].map((l,i)=><button key={l} onClick={()=>setRng(i)} className={`flex-1 py-2 rounded-lg ${rng===i?'btn':'bg-ink'}`}>{l}</button>)}</div>
-      <div className="n text-xl text-gold">Gold Profit {g(inR.filter(t=>t.kind==='wastage').reduce((s,t)=>s+t.fineMg,0))}</div>
-      <div className="n text-xl">Cash Profit {money(inR.reduce((s,t)=>s+t.labour,0))} {SHOP.cur}</div></div>
-    <div className="flex flex-wrap gap-2"><button className="btn" onClick={()=>go('worker')}>+ Worker Entry</button><button className="btn" onClick={()=>go('cust')}>+ Customer Entry</button>
-      <button className="btn" onClick={()=>go('bill')}>Generate Bill</button><button className="btn" onClick={()=>go('stmt')}>Monthly Statement</button></div>
-    <div className="card mt-3"><div className="text-gold mb-1">Alerts Center</div>{alerts.length===0&&<div>No alerts</div>}
-      {alerts.map(a=><div key={a.id} className="text-sm py-1 border-t border-slate-600">{new Date(a.at).toLocaleString()} — {workers.find(w=>w.id===a.workerId)?.name} {g(a.heldMg)} — {a.ackAt?`Ack: ${a.ackNote} (${new Date(a.ackAt).toLocaleString()})`:'UNACKNOWLEDGED'}</div>)}</div>
-    <div className="flex gap-2 noprint"><button className="bg-slate2 rounded-lg px-3 py-2" onClick={()=>confirm('Reset to sample data?')&&seed()}>Reload sample data</button>
-      <button className="bg-slate2 rounded-lg px-3 py-2" onClick={()=>confirm('Erase ALL local data?')&&clearAll()}>Clear data</button></div></>}
+  const sp=live.filter(t=>t.kind==='cust_out'&&t.special);const flagged=workers.filter(w=>over(held(txs,w.id).gross));const open=alerts.filter(a=>!a.ackAt);
+  return <div className="space-y-6">
+    {open.map(a=>{const w=workers.find(w=>w.id===a.workerId),h=held(txs,a.workerId).gross;return <div key={a.id} className="alert">
+      <div className="flex items-center gap-2 font-semibold"><Ic n="warn" s={20}/>{w?.name} · &gt; 500g Worker Alert</div>
+      <div className="grid grid-cols-3 gap-3 my-3 num"><div><div className="text-xs opacity-80">HELD</div>{g(h)}</div><div><div className="text-xs opacity-80">LIMIT</div>{g(LIMIT)}</div><div><div className="text-xs opacity-80">OVER</div>+{g(Math.abs(h)-LIMIT)}</div></div>
+      <div className="flex gap-2 flex-wrap"><button className="btn2" onClick={()=>go('workers')}>Review</button>
+        <button className="btn2" onClick={()=>ask({title:`Acknowledge ${w?.name}`,msg:alertText(h),input:'Supervisor note',ok:'Acknowledge',onOk:n=>{ack(a.id,n);toast('Alert acknowledged')}})}>Acknowledge</button></div></div>})}
+    <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
+      <Kpi label="Gold in Locker" foot={<button className="btn2 w-full" onClick={()=>go('ledger')}>Audit / Adjust</button>}><Big v={g(L.gross)} sub={`24K eq ${g(L.fine)}`}/></Kpi>
+      <Kpi label="Workers Gold" foot={<span className="flex gap-2 items-center">{flagged.length?<span className="pill bad">{flagged.length} over 500g</span>:<span className="pill ok">All within limit</span>}</span>}>
+        <Big v={`${g(sum('worker_out')-sum('worker_in'))}`} sub={`Out ${g(sum('worker_out'))} · Back ${g(sum('worker_in'))}`}/></Kpi>
+      <Kpi label="Customers & Special Work" foot={<span className="pill gold">{sp.length} special · {g(sp.reduce((s,t)=>s+t.grossMg,0))}</span>}>
+        <Big v={`${g(sum('cust_in'))}`} sub={`In · Out ${g(sum('cust_out'))}`}/></Kpi>
+      <Kpi label="Profit Engine" foot={<div className="seg">{['Day','Week','Month'].map((l,i)=><button key={l} className={rng===i?'on':''} onClick={()=>setRng(i)}>{l}</button>)}</div>}>
+        <div className="grid grid-cols-2 gap-3"><div><div className="mut text-xs">Gold</div><div className="num text-xl gold font-semibold">{g(inR.filter(t=>t.kind==='wastage').reduce((s,t)=>s+t.fineMg,0))}</div></div>
+          <div><div className="mut text-xs">Cash ({SHOP.cur})</div><div className="num text-xl font-semibold">{money(inR.reduce((s,t)=>s+t.labour,0))}</div></div></div></Kpi></div>
+    <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+      <button className="btn" onClick={()=>go('workers')}>+ Worker Entry</button><button className="btn" onClick={()=>go('customers')}>+ Customer Entry</button>
+      <button className="btn2" onClick={()=>go('bill')}>Generate Bill</button><button className="btn2" onClick={()=>go('ledger')}>Monthly Statement</button></div>
+    <div className="card"><div className="lbl mb-2">Alerts Center</div>{alerts.length===0&&<div className="mut">No alerts logged.</div>}
+      {alerts.map(a=><div key={a.id} className="py-3 hr flex flex-wrap items-center gap-x-3 gap-y-1"><span className="font-medium">{workers.find(w=>w.id===a.workerId)?.name}</span><span className="num">{g(a.heldMg)}</span>
+        {a.ackAt?<span className="pill ok">Acknowledged</span>:<span className="pill bad">Needs review</span>}<span className="mut text-xs ml-auto">{new Date(a.at).toLocaleString()}</span>
+        {a.ackAt&&<div className="w-full mut text-sm">“{a.ackNote||'No note'}” — {new Date(a.ackAt).toLocaleString()}</div>}</div>)}</div></div>}
 
-function Entry({worker,onSaved}:{worker?:boolean;onSaved?:(id:string)=>void}){
-  const {txs,workers,custs}=useAll();const parties:any[]=worker?workers:custs;
+function TxRow({t,name,onVoid}:{t:any;name:string;onVoid:()=>void}){
+  const out=t.kind.endsWith('_out');return <div className={`py-3 hr ${t.voided?'opacity-50':''}`}>
+    <div className="flex items-center gap-2"><span className="pill num">#{t.billNo}</span><span className="font-medium flex-1 truncate">{name}</span>
+      {t.special&&<span className="pill gold">SPECIAL</span>}{t.voided?<span className="pill bad">VOID</span>:<span className={`pill ${out?'gold':'ok'}`}>{out?'OUT':'IN'}</span>}</div>
+    <div className="flex items-center gap-3 mt-1 flex-wrap"><span className="num">{g(t.grossMg)} · {karat(t.purity)}</span>{t.labour>0&&<span className="num mut text-sm">labour {money(t.labour)}</span>}
+      <span className="mut text-xs ml-auto">{new Date(t.at).toLocaleString([], {dateStyle:'short',timeStyle:'short'})}</span>{!t.voided&&<button className="btn3" onClick={onVoid}>Void</button>}</div></div>}
+
+function Entry({mode,onSaved}:{mode:'worker'|'cust';onSaved?:(id:string)=>void}){
+  const worker=mode==='worker';const {ask,toast}=useContext(Ui);const {txs,workers,custs}=useAll();const parties:any[]=worker?workers:custs;
   const [p,setP]=useState('');const [out,setOut]=useState(true);const [w,setW]=useState('');const [pur,setPur]=useState(916);const [cp,setCp]=useState('');
   const [sp,setSp]=useState(false);const [rate,setRate]=useState('');const [sur,setSur]=useState('');const [paid,setPaid]=useState('');const [ref,setRef]=useState('');const [note,setNote]=useState('');
   const mg=toMg(w),party=parties.find(x=>x.id===p),r=rate?toMg(rate):party?.rate||0,pu=cp?Math.round(parseFloat(cp)*10):pur;
-  const lab=!worker&&out?labour(mg,r,sp?toMg(sur):0):0;
-  const kind=worker?(out?'worker_out':'worker_in'):(out?'cust_out':'cust_in');
-  const save=async()=>{const t=await addTx({kind,partyId:p,grossMg:mg,purity:pu,rate:r,sur:toMg(sur),special:sp&&!worker,paid:toMg(paid),ref,note});setW('');setRef('');setNote('');setPaid('');if(!worker&&out&&onSaved)onSaved(t.id)};
-  return <div className="grid md:grid-cols-2 gap-3"><div className="card space-y-2">
-    <select value={p} onChange={e=>setP(e.target.value)}><option value="">{worker?'Worker':'Customer'}…</option>{parties.map(x=><option key={x.id} value={x.id}>{x.name}{x.rate?` (${money(x.rate)}/g)`:''}</option>)}</select>
-    <div className="flex gap-2"><button className={`flex-1 py-2 rounded-lg ${out?'btn':'bg-ink'}`} onClick={()=>setOut(true)}>{worker?'Give / Out':'Work Out'}</button>
-      <button className={`flex-1 py-2 rounded-lg ${!out?'btn':'bg-ink'}`} onClick={()=>setOut(false)}>{worker?'Take / In':'Gold In'}</button></div>
-    <input inputMode="decimal" placeholder="Gross weight (g)" value={w} onChange={e=>setW(e.target.value)}/>
-    <select value={pur} onChange={e=>setPur(+e.target.value)}>{[[999,'24K / 999.9'],[916,'22K / 916'],[875,'21K / 875'],[750,'18K / 750']].map(([v,l])=><option key={v} value={v}>{l}</option>)}</select>
-    <input inputMode="decimal" placeholder="Custom touch % (optional, e.g. 91.6)" value={cp} onChange={e=>setCp(e.target.value)}/>
-    <div className="n">Fine 24K: {g(fine(mg,pu))}</div>
-    {!worker&&out&&<>
-      <label className="flex items-center justify-between bg-ink rounded-lg p-2"><b className={sp?'text-gold':''}>SPECIAL WORK</b><input type="checkbox" className="!w-6 !h-6" checked={sp} onChange={e=>setSp(e.target.checked)}/></label>
-      <input placeholder={`Rate/g override (default ${money(party?.rate||0)})`} value={rate} onChange={e=>setRate(e.target.value)}/>
-      {sp&&<input placeholder="Special surcharge" value={sur} onChange={e=>setSur(e.target.value)}/>}
-      <input placeholder="Payment received" value={paid} onChange={e=>setPaid(e.target.value)}/>
-      <div className="n text-gold text-lg">Labour auto-posted: {money(lab)} {SHOP.cur}</div></>}
-    <input placeholder="Lot / job ref" value={ref} onChange={e=>setRef(e.target.value)}/><input placeholder="Notes" value={note} onChange={e=>setNote(e.target.value)}/>
-    <button className="btn w-full" disabled={!p||!mg} onClick={save}>Save</button></div>
-    <div className="card"><div className="text-gold mb-1">Recent</div>{txs.filter(t=>worker?t.kind.startsWith('worker_'):t.kind.startsWith('cust_')).slice(0,15).map(t=>
-      <div key={t.id} className={`text-sm py-1 border-t border-slate-600 ${t.voided?'line-through opacity-50':''}`}>#{t.billNo} {parties.find(x=>x.id===t.partyId)?.name} {t.kind.replace('_',' ')} <span className="n">{g(t.grossMg)} @{t.purity}</span>
-        {t.special&&<b className="text-gold"> SPECIAL</b>} {t.labour>0&&<span className="n"> lab {money(t.labour)}</span>} {!t.voided&&<button className="text-red-400 ml-2" onClick={()=>confirm('Void entry?')&&voidTx(t.id)}>void</button>}</div>)}</div></div>}
+  const lab=!worker&&out?labour(mg,r,sp?toMg(sur):0):0;const kind=worker?(out?'worker_out':'worker_in'):(out?'cust_out':'cust_in');
+  const hp=worker&&p?held(txs,p).gross:0;
+  const save=async()=>{const t=await addTx({kind,partyId:p,grossMg:mg,purity:pu,rate:r,sur:toMg(sur),special:sp&&!worker,paid:toMg(paid),ref,note});
+    setW('');setRef('');setNote('');setPaid('');toast(`Saved #${t.billNo}`);if(!worker&&out&&onSaved)onSaved(t.id)};
+  return <div className="grid gap-6 lg:grid-cols-[minmax(0,440px)_minmax(0,1fr)]">
+    <div className="card space-y-5"><div className="text-lg font-semibold">{worker?'Worker gold movement':'Customer work entry'}</div>
+      <Field l={worker?'Worker':'Customer'}><select className="inp" value={p} onChange={e=>setP(e.target.value)}><option value="">Select…</option>
+        {parties.map((x:any)=><option key={x.id} value={x.id}>{x.name}{worker?` — ${g(held(txs,x.id).gross)} held${over(held(txs,x.id).gross)?' ⚠':''}`:` — ${money(x.rate)}/g`}</option>)}</select></Field>
+      {worker&&p&&<div className="flex gap-2 items-center"><span className="mut text-sm">Currently held</span><span className="num">{g(hp)}</span>{over(hp)&&<span className="pill bad">&gt; 500g ALERT</span>}</div>}
+      <div className="seg"><button className={`${out?'on out':''}`} onClick={()=>setOut(true)}>{worker?'Give / Out':'Work Out'}</button><button className={`${!out?'on inn':''}`} onClick={()=>setOut(false)}>{worker?'Take / In':'Gold In'}</button></div>
+      <Field l="Gross weight (g)"><input className="inp num text-2xl" inputMode="decimal" placeholder="0.000" value={w} onChange={e=>setW(e.target.value)}/></Field>
+      <div><div className="lbl mb-1.5">Karat / purity</div><div className="flex gap-2 flex-wrap">{[[999,'24K'],[916,'22K'],[875,'21K'],[750,'18K']].map(([v,l])=><button key={v} type="button" className={`chip ${!cp&&pur===v?'on':''}`} onClick={()=>{setPur(v as number);setCp('')}}>{l} <span className="num text-xs">{v}</span></button>)}</div></div>
+      <div className="rounded-xl p-3 flex justify-between items-center" style={{background:'var(--inset)'}}><span className="mut">Fine 24K</span><span className="num text-xl gold">{g(fine(mg,pu))}</span></div>
+      {!worker&&out&&<><div className="flex items-center justify-between rounded-xl p-3" style={{background:sp?'var(--goldtint)':'var(--inset)'}}>
+        <div><div className="font-semibold">{sp?'Special Work':'Standard Work'}</div><div className="mut text-xs">Tag as special job with optional surcharge</div></div><Switch on={sp} set={setSp}/></div>
+        <Field l="Labour rate / g" hint={`Customer default ${money(party?.rate||0)} — type to override`}><input className="inp num" inputMode="decimal" placeholder={money(party?.rate||0)} value={rate} onChange={e=>setRate(e.target.value)}/></Field>
+        {rate&&p&&<button className="btn2 w-full" type="button" onClick={()=>{db.customers.update(p,{rate:toMg(rate)});setRate('');toast('Default rate updated')}}>Save as customer default</button>}
+        {sp&&<Field l="Special surcharge"><input className="inp num" inputMode="decimal" placeholder="0.000" value={sur} onChange={e=>setSur(e.target.value)}/></Field>}
+        <Field l="Payment received"><input className="inp num" inputMode="decimal" placeholder="0.000" value={paid} onChange={e=>setPaid(e.target.value)}/></Field>
+        <div className="rounded-xl p-3 flex justify-between items-center" style={{background:'var(--goldtint)'}}><span className="mut">Labour auto-posted</span><span className="num text-xl gold">{money(lab)} {SHOP.cur}</span></div></>}
+      <details><summary>More options</summary><div className="space-y-4 pt-2"><Field l="Custom touch % (optional)" hint="e.g. 91.6 overrides karat chips"><input className="inp num" inputMode="decimal" value={cp} onChange={e=>setCp(e.target.value)}/></Field>
+        <Field l="Lot / job ref"><input className="inp" value={ref} onChange={e=>setRef(e.target.value)}/></Field><Field l="Notes"><input className="inp" value={note} onChange={e=>setNote(e.target.value)}/></Field></div></details>
+      <div className="sticky bottom-[84px] md:bottom-0 pt-3" style={{background:'linear-gradient(transparent,var(--card) 30%)'}}><button className="btn w-full" disabled={!p||!mg} onClick={save}>Save Entry</button></div></div>
+    <div className="space-y-6">
+      {worker&&<div className="card"><div className="lbl mb-1">Worker balances</div>{workers.map(x=>{const h=held(txs,x.id);return <div key={x.id} className="py-3 hr flex items-center gap-3"><span className="font-medium flex-1">{x.name}</span>
+        {over(h.gross)&&<span className="pill bad">&gt; 500g · +{g(Math.abs(h.gross)-LIMIT)}</span>}<span className="num">{g(h.gross)}</span><span className="num mut text-sm hidden sm:inline">24K {g(h.fine)}</span></div>})}</div>}
+      <div className="card"><div className="lbl mb-1">Recent entries</div>{txs.filter(t=>worker?t.kind.startsWith('worker_'):t.kind.startsWith('cust_')).slice(0,20).map(t=>
+        <TxRow key={t.id} t={t} name={parties.find((x:any)=>x.id===t.partyId)?.name||'—'} onVoid={()=>ask({title:`Void #${t.billNo}?`,msg:'The entry stays in the audit trail but no longer counts.',ok:'Void entry',onOk:()=>voidTx(t.id)})}/>)}</div></div></div>}
 
 function Bill({id,setId}:{id:string;setId:(s:string)=>void}){
   const {txs,custs,workers}=useAll();const outs=txs.filter(t=>t.kind==='cust_out'&&!t.voided);const t=txs.find(x=>x.id===id)||outs[0];
   const [view,setView]=useState<'both'|'merchant'|'customer'>('both');const [w80,setW80]=useState(false);
-  if(!t)return <div className="card">No work-out entries yet.</div>;
+  if(!t)return <div className="card mut">No work-out entries yet. Record a customer Work Out to generate a bill.</div>;
   const c=custs.find(x=>x.id===t.partyId);const mine=txs.filter(x=>x.partyId===t.partyId&&!x.voided&&x.at<=t.at);
   const goldBal=mine.reduce((s,x)=>s+(x.kind==='cust_in'?x.grossMg:x.kind==='cust_out'?-x.grossMg:0),0),cashBal=mine.reduce((s,x)=>s+x.labour-x.paid,0);
-  const copy=(m:boolean)=><div className={`bg-white text-black p-4 mb-2 ${w80?'w-[302px]':''}`}>
-    <div className="text-center"><b>{SHOP.name}</b> — <span dir="rtl">{SHOP.ar}</span><div className="text-xs">{SHOP.phone} • {SHOP.addr}</div>
-      <b>{m?'MERCHANT COPY — نسخة التاجر':'CUSTOMER COPY — نسخة العميل'}</b></div>
-    <div className="text-sm n space-y-0.5 mt-2"><div>Bill # {t.billNo} • {new Date(t.at).toLocaleString()}</div><div>Customer / العميل: {c?.name}</div>{t.special&&<b>★ SPECIAL WORK — عمل خاص</b>}
-      <div>Gross / الوزن: {g(t.grossMg)} • Karat/Purity: {t.purity}</div>{m&&<><div>24K Fine / صافي: {g(t.fineMg)}</div><div>Lot/Worker: {t.ref||'-'} ({workers.find(w=>w.name===t.ref)?.name||'-'})</div></>}
-      <div>Labour rate/g: {money(t.rate)} • Total labour / الأجرة: <b>{money(t.labour)} {SHOP.cur}</b></div><div>Payment received / المدفوع: {money(t.paid)}</div>
-      <div>Gold balance / رصيد الذهب: {g(goldBal)} • Cash balance / الرصيد النقدي: {money(cashBal)} {SHOP.cur}</div>{m&&t.note&&<div>Notes: {t.note}</div>}</div></div>;
-  return <div><div className="flex gap-2 flex-wrap noprint mb-2"><select className="!w-auto" value={t.id} onChange={e=>setId(e.target.value)}>{outs.map(o=><option key={o.id} value={o.id}>#{o.billNo} {custs.find(x=>x.id===o.partyId)?.name} {g(o.grossMg)}</option>)}</select>
-    {(['both','merchant','customer'] as const).map(v=><button key={v} className={`px-3 rounded-lg ${view===v?'btn':'bg-slate2'}`} onClick={()=>setView(v)}>{v}</button>)}
-    <button className="bg-slate2 px-3 rounded-lg" onClick={()=>setW80(!w80)}>{w80?'80mm':'A4/A5'}</button><button className="btn" onClick={()=>window.print()}>Print / PDF</button></div>
-    {view!=='customer'&&copy(true)}{view==='both'&&<div className="border-t-2 border-dashed border-gray-500 my-2 text-center text-xs">✂ cut here</div>}{view!=='merchant'&&copy(false)}</div>}
+  const R=({a,b,v}:{a:string;b:string;v:any})=><div className="flex justify-between gap-3 py-1 text-sm" style={{borderBottom:'1px dotted #CFC9BA'}}><span>{a} <span dir="rtl" style={{color:'#5B6575'}}>{b}</span></span><span className="num text-right">{v}</span></div>;
+  const copy=(m:boolean)=><div className={`paper mx-auto ${w80?'w-[302px]':'max-w-xl'}`}>
+    <div className="text-center mb-3"><div className="font-bold text-lg">{SHOP.name}</div><div dir="rtl" className="font-semibold">{SHOP.ar}</div><div className="text-xs" style={{color:'#5B6575'}}>{SHOP.phone} · {SHOP.addr}</div>
+      <div className="mt-2 inline-block px-3 py-0.5 rounded-full text-xs font-bold" style={{background:'#EFE6C8',color:'#6B4F0D'}}>{m?'MERCHANT COPY · نسخة التاجر':'CUSTOMER COPY · نسخة العميل'}</div></div>
+    <R a="Bill #" b="رقم" v={t.billNo}/><R a="Date" b="التاريخ" v={new Date(t.at).toLocaleString()}/><R a="Customer" b="العميل" v={c?.name}/>{t.special&&<R a="Work type" b="نوع" v={<b>★ SPECIAL WORK · عمل خاص</b>}/>}
+    <R a="Gross weight" b="الوزن" v={g(t.grossMg)}/><R a="Karat / purity" b="العيار" v={`${karat(t.purity)} · ${t.purity}`}/>
+    {m&&<><R a="24K fine" b="الصافي" v={g(t.fineMg)}/><R a="Lot / worker" b="الورشة" v={`${t.ref||'-'}${workers.find(w=>w.name===t.ref)?` (${t.ref})`:''}`}/></>}
+    <R a="Labour rate / g" b="سعر الأجرة" v={money(t.rate)}/><R a="Total labour" b="الأجرة" v={<b>{money(t.labour)} {SHOP.cur}</b>}/><R a="Payment received" b="المدفوع" v={money(t.paid)}/>
+    <R a="Gold balance" b="رصيد الذهب" v={g(goldBal)}/><R a="Cash balance" b="الرصيد النقدي" v={`${money(cashBal)} ${SHOP.cur}`}/>{m&&t.note&&<R a="Notes" b="" v={t.note}/>}</div>;
+  return <div className="space-y-5"><div className="card flex flex-wrap gap-3 items-end"><div className="min-w-[220px] flex-1"><Field l="Bill"><select className="inp" value={t.id} onChange={e=>setId(e.target.value)}>
+      {outs.map(o=><option key={o.id} value={o.id}>#{o.billNo} · {custs.find(x=>x.id===o.partyId)?.name} · {g(o.grossMg)}</option>)}</select></Field></div>
+    <div className="seg min-w-[260px]">{(['both','merchant','customer'] as const).map(v=><button key={v} className={view===v?'on':''} onClick={()=>setView(v)}>{v[0].toUpperCase()+v.slice(1)}</button>)}</div>
+    <div className="seg"><button className={!w80?'on':''} onClick={()=>setW80(false)}>A4/A5</button><button className={w80?'on':''} onClick={()=>setW80(true)}>80mm</button></div>
+    <button className="btn" onClick={()=>window.print()}>Print / PDF</button></div>
+    <div className="print-area space-y-4">{view!=='customer'&&copy(true)}{view==='both'&&<div className="text-center text-xs mut py-1" style={{borderTop:'2px dashed var(--bd)'}}>✂ cut here</div>}{view!=='merchant'&&copy(false)}</div></div>}
+
+function Ledger(){
+  const [tab,setTab]=useState<'locker'|'stmt'>('locker');
+  return <div className="space-y-5"><div className="seg max-w-sm"><button className={tab==='locker'?'on':''} onClick={()=>setTab('locker')}>Locker Vault</button><button className={tab==='stmt'?'on':''} onClick={()=>setTab('stmt')}>Monthly Statement</button></div>
+    {tab==='locker'?<Locker/>:<Stmt/>}</div>}
 
 function Locker(){
-  const {txs,lock}=useAll();const L=lockerOf(txs,lock);const [a,setA]=useState('');const [adj,setAdj]=useState('');
-  const rows=[...lock.map(l=>({at:l.at,d:l.kind==='audit'?'AUDIT '+l.note:l.note||l.kind,mg:l.deltaMg})),...txs.filter(t=>!t.voided&&sign(t.kind)).map(t=>({at:t.at,d:`#${t.billNo} ${t.kind}`,mg:sign(t.kind)*t.grossMg}))].sort((x,y)=>y.at-x.at);
-  return <div className="grid md:grid-cols-2 gap-3"><div className="card space-y-2"><div className="text-gold">System locker</div><div className="n text-2xl">{g(L.gross)}</div><div className="n">24K eq {g(L.fine)}</div>
-    <input placeholder="Actual scale weight (g)" value={a} onChange={e=>setA(e.target.value)}/>{a&&<div className={`n ${toMg(a)-L.gross?'text-red-400':'text-green-400'}`}>Variance {g(toMg(a)-L.gross)}</div>}
-    <button className="btn" disabled={!a} onClick={()=>{audit(L.gross,toMg(a));setA('')}}>Record reconciliation</button>
-    <input placeholder="Verified adjustment (g, + or -)" value={adj} onChange={e=>setAdj(e.target.value)}/>
-    <button className="btn" disabled={!adj} onClick={()=>{const neg=adj.trim().startsWith('-');adjust((neg?-1:1)*toMg(adj.replace('-','')),'Verified adjustment');setAdj('')}}>Post adjustment</button></div>
-    <div className="card"><div className="text-gold">Vault log</div>{rows.map((r,i)=><div key={i} className="flex justify-between text-sm py-1 border-t border-slate-600"><span>{new Date(r.at).toLocaleDateString()} {r.d}</span><span className="n">{g(r.mg)}</span></div>)}</div></div>}
+  const {toast}=useContext(Ui);const {txs,lock}=useAll();const L=lockerOf(txs,lock);const [a,setA]=useState('');const [adj,setAdj]=useState('');
+  const live=txs.filter(t=>!t.voided),S=(k:string)=>live.filter(t=>t.kind===k).reduce((s,t)=>s+t.grossMg,0),LK=(k:string)=>lock.filter(l=>l.kind===k).reduce((s,l)=>s+l.deltaMg,0);
+  const lines:[string,number][]=[['Opening balance',LK('opening')],['+ Customer gold in',S('cust_in')],['+ Worker returned',S('worker_in')],['− Worker issued',-S('worker_out')],['− Customer delivered',-S('cust_out')],['± Verified adjustments',LK('adjust')]];
+  const rows=[...lock.map(l=>({at:l.at,d:l.kind==='audit'?'Audit · '+l.note:l.note||l.kind,mg:l.deltaMg})),...live.filter(t=>sign(t.kind)).map(t=>({at:t.at,d:`#${t.billNo} ${t.kind.replace('_',' ')}`,mg:sign(t.kind)*t.grossMg}))].sort((x,y)=>y.at-x.at);
+  const v=toMg(a)-L.gross;
+  return <div className="grid gap-6 lg:grid-cols-2"><div className="space-y-6">
+    <div className="card"><div className="lbl mb-2">Locker formula</div>{lines.map(([l,x])=><div key={l} className="flex justify-between py-1.5"><span className="mut">{l}</span><span className="num">{g(x)}</span></div>)}
+      <div className="flex justify-between pt-3 mt-2 hr"><b>Current locker gold</b><span className="num text-xl gold font-semibold">{g(L.gross)}</span></div><div className="num mut text-sm text-right">24K eq {g(L.fine)}</div></div>
+    <div className="card space-y-3"><div className="lbl">Physical scale audit</div><Field l="Actual scale weight (g)"><input className="inp num" inputMode="decimal" placeholder="0.000" value={a} onChange={e=>setA(e.target.value)}/></Field>
+      {a&&<div className={`pill ${v?'bad':'ok'} !text-sm`}>Variance {v>0?'+':''}{g(v)}</div>}
+      <button className="btn w-full" disabled={!a} onClick={()=>{audit(L.gross,toMg(a));setA('');toast('Reconciliation recorded')}}>Record reconciliation</button>
+      <div className="hr pt-3"/><Field l="Verified adjustment (g, + or −)"><input className="inp num" value={adj} onChange={e=>setAdj(e.target.value)} placeholder="-1.250"/></Field>
+      <button className="btn2 w-full" disabled={!adj} onClick={()=>{const neg=adj.trim().startsWith('-');adjust((neg?-1:1)*toMg(adj.replace('-','')),'Verified adjustment');setAdj('');toast('Adjustment posted')}}>Post adjustment</button></div></div>
+    <div className="card"><div className="lbl mb-1">Vault movement log</div>{rows.map((r,i)=><div key={i} className="flex justify-between gap-3 py-2.5 hr text-sm"><span><span className="mut num">{new Date(r.at).toLocaleDateString()}</span> {r.d}</span><span className={`num ${r.mg<0?'':'okc'}`}>{r.mg>0?'+':''}{g(r.mg)}</span></div>)}</div></div>}
 
 function Stmt(){
   const {txs,workers,custs}=useAll();const n=new Date();const [m,setM]=useState(`${n.getFullYear()}-${String(n.getMonth()+1).padStart(2,'0')}`);
@@ -118,19 +192,23 @@ function Stmt(){
   const d=(t:any)=>scope==='worker'?(t.kind==='worker_out'?t.grossMg:t.kind==='worker_in'?-t.grossMg:0):sign(t.kind)*t.grossMg;
   const gold=(l:any[])=>l.reduce((a,t)=>a+d(t),0),cash=(l:any[])=>l.reduce((a,t)=>a+t.labour-t.paid,0);
   const gIn=rows.filter(t=>t.kind.endsWith('_in')).reduce((a,t)=>a+t.grossMg,0),gOut=rows.filter(t=>t.kind.endsWith('_out')).reduce((a,t)=>a+t.grossMg,0);
-  const spw=rows.filter(t=>t.special);const op=gold(opening),cl=op+gold(rows);let run=op;
+  const spw=rows.filter(t=>t.special);const op=gold(opening),cl=op+gold(rows);let run=op;const lab=rows.reduce((a,t)=>a+t.labour,0);
   const nm=(id:string)=>workers.find(w=>w.id===id)?.name||custs.find(c=>c.id===id)?.name||'';
   const csv=()=>{const h='Date,Voucher,Party,Description,Special,Gross g,Purity,Fine g,Rate,Cash debit,Cash credit';
     const body=rows.map(t=>[new Date(t.at).toISOString().slice(0,10),t.billNo,nm(t.partyId),t.kind,t.special?'SPECIAL':'',(t.grossMg/1000).toFixed(3),t.purity,(t.fineMg/1000).toFixed(3),money(t.rate),money(t.labour),money(t.paid)].join(','));
     const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([[h,...body].join('\n')],{type:'text/csv'}));a.download=`klog-${m}.csv`;a.click()};
-  return <div><div className="flex gap-2 flex-wrap noprint mb-2"><input type="month" value={m} onChange={e=>setM(e.target.value)} className="!w-auto"/>
-    <select className="!w-auto" value={scope} onChange={e=>{setScope(e.target.value);setWho('')}}><option value="all">Entire Workshop</option><option value="cust">Customer</option><option value="worker">Worker</option><option value="locker">Locker Vault</option></select>
-    {(scope==='cust'||scope==='worker')&&<select className="!w-auto" value={who} onChange={e=>setWho(e.target.value)}><option value="">Select…</option>{(scope==='cust'?custs:workers).map(x=><option key={x.id} value={x.id}>{x.name}</option>)}</select>}
-    <button className="btn" onClick={()=>window.print()}>Print / PDF</button><button className="btn" onClick={csv}>Share CSV</button></div>
-    <div className="card n text-sm"><div className="text-gold text-base">Monthly Statement {m} — {SHOP.name}</div>
-      <div>Opening gold {g(op)} • Cash {money(cash(opening))}</div><div>Gold In {g(gIn)} • Gold Out {g(gOut)}</div>
-      <div>Special Work: {spw.length} jobs / {g(spw.reduce((a,t)=>a+t.grossMg,0))}</div><div>Labour billed {money(rows.reduce((a,t)=>a+t.labour,0))} {SHOP.cur}</div>
-      <div>Gold profit {g(rows.filter(t=>t.kind==='wastage').reduce((a,t)=>a+t.fineMg,0))} • Cash profit {money(rows.reduce((a,t)=>a+t.labour,0))}</div>
-      <div>Closing gold {g(cl)} • Cash {money(cash(opening)+cash(rows))}</div></div>
-    <div className="overflow-x-auto"><table className="w-full text-xs n"><thead><tr className="text-gold text-left"><th>Date</th><th>V#</th><th>Description</th><th>Tag</th><th>Gross</th><th>Pur</th><th>Fine</th><th>Rate</th><th>Dr</th><th>Cr</th><th>Run</th></tr></thead>
-      <tbody>{rows.map(t=>{run+=d(t);return <tr key={t.id} className="border-t border-slate-600"><td>{new Date(t.at).toLocaleDateString()}</td><td>{t.billNo}</td><td>{nm(t.partyId)} {t.kind}</td><td>{t.special?'SPECIAL':''}</td><td>{g(t.grossMg)}</td><td>{t.purity}</td><td>{g(t.fineMg)}</td><td>{money(t.rate)}</td><td>{money(t.labour)}</td><td>{money(t.paid)}</td><td>{g(run)}</td></tr>})}</tbody></table></div></div>}
+  const St=({l,v,c}:{l:string;v:string;c?:string})=><div><div className="mut text-xs">{l}</div><div className={`num font-semibold ${c||''}`}>{v}</div></div>;
+  return <div className="space-y-5"><div className="card flex flex-wrap gap-3 items-end"><Field l="Month"><input type="month" className="inp" value={m} onChange={e=>setM(e.target.value)}/></Field>
+    <Field l="Scope"><select className="inp" value={scope} onChange={e=>{setScope(e.target.value);setWho('')}}><option value="all">Entire Workshop</option><option value="cust">Customer</option><option value="worker">Worker</option><option value="locker">Locker Vault</option></select></Field>
+    {(scope==='cust'||scope==='worker')&&<Field l={scope==='cust'?'Customer':'Worker'}><select className="inp" value={who} onChange={e=>setWho(e.target.value)}><option value="">Select…</option>{(scope==='cust'?custs:workers).map(x=><option key={x.id} value={x.id}>{x.name}</option>)}</select></Field>}
+    <div className="flex gap-2 ml-auto"><button className="btn" onClick={()=>window.print()}>Print / PDF</button><button className="btn2" onClick={csv}>Share CSV</button></div></div>
+  <div className="print-area space-y-5"><div className="card"><div className="font-semibold mb-3">Monthly Statement · {m} · {SHOP.name}</div>
+    <div className="grid grid-cols-2 md:grid-cols-4 gap-4"><St l="Opening gold" v={g(op)}/><St l="Opening cash" v={money(cash(opening))}/><St l="Gold in" v={g(gIn)}/><St l="Gold out" v={g(gOut)}/>
+      <St l="Special work" v={`${spw.length} · ${g(spw.reduce((a,t)=>a+t.grossMg,0))}`}/><St l={`Labour billed (${SHOP.cur})`} v={money(lab)}/>
+      <St l="Gold profit" v={g(rows.filter(t=>t.kind==='wastage').reduce((a,t)=>a+t.fineMg,0))} c="gold"/><St l="Cash profit" v={money(lab)}/>
+      <St l="Closing gold" v={g(cl)} c="gold"/><St l="Closing cash" v={money(cash(opening)+cash(rows))}/></div></div>
+    <div className="card !p-0 overflow-x-auto"><table className="w-full text-sm num min-w-[860px]"><thead><tr className="mut text-left text-xs uppercase" style={{borderBottom:'1px solid var(--bd)'}}>
+      {['Date','V#','Description','Tag','Gross','Pur','Fine','Rate','Dr','Cr','Running'].map(h=><th key={h} className="p-3 font-semibold">{h}</th>)}</tr></thead>
+      <tbody>{rows.map(t=>{run+=d(t);return <tr key={t.id} style={{borderTop:'1px solid var(--bd)'}}><td className="p-3">{new Date(t.at).toLocaleDateString()}</td><td className="p-3">{t.billNo}</td><td className="p-3 font-sans">{nm(t.partyId)} · {t.kind.replace('_',' ')}</td>
+        <td className="p-3">{t.special&&<span className="pill gold">SPECIAL</span>}</td><td className="p-3">{g(t.grossMg)}</td><td className="p-3">{t.purity}</td><td className="p-3">{g(t.fineMg)}</td><td className="p-3">{money(t.rate)}</td><td className="p-3">{money(t.labour)}</td><td className="p-3">{money(t.paid)}</td><td className="p-3 gold">{g(run)}</td></tr>})}</tbody></table>
+      {rows.length===0&&<div className="p-5 mut">No entries for this selection.</div>}</div></div></div>}
