@@ -1,0 +1,8 @@
+node_modules/
+dist/
+.env
+.env.local
+.netlify/
+.git-credentials
+scripts/git-push.sh
+scripts/push-token.sh
