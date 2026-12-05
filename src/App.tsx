@@ -1,16 +1,17 @@
 import {createContext,useCallback,useContext,useEffect,useState} from 'react';import {useLiveQuery} from 'dexie-react-hooks';
 import {db,addTx,voidTx,ack,audit,adjust,seed,clearAll,syncNow} from './db';
 import {g,money,toMg,sign,fine,labour,held,over,alertText,LIMIT} from './lib';
-const SHOP={name:'KLOG Workshop',ar:'ورشة كلوج للذهب',phone:'+965 0000 0000',addr:'Hawally, Kuwait',cur:'KWD'};
+const SHOP:any={name:'KLOG Workshop',ar:'ورشة كلوج للذهب',phone:'',addr:'Hawally, Kuwait',cur:'KWD'};
+try{Object.assign(SHOP,JSON.parse(localStorage.getItem('klog-shop')||'{}'))}catch{}
 type Page='home'|'workers'|'customers'|'bill'|'ledger';
 const karat=(p:number)=>({999:'24K',916:'22K',875:'21K',750:'18K'} as any)[p]||`${p/10}%`;
 const useAll=()=>({txs:useLiveQuery(()=>db.txs.orderBy('at').reverse().toArray(),[])||[],workers:useLiveQuery(()=>db.workers.toArray(),[])||[],
   custs:useLiveQuery(()=>db.customers.toArray(),[])||[],lock:useLiveQuery(()=>db.locker.toArray(),[])||[],alerts:useLiveQuery(()=>db.alerts.toArray(),[])||[]});
 const lockerOf=(txs:any[],lock:any[])=>{const live=txs.filter(t=>!t.voided);
-  return {gross:lock.reduce((s,l)=>s+l.deltaMg,0)+live.reduce((s,t)=>s+sign(t.kind)*t.grossMg,0),fine:live.reduce((s,t)=>s+sign(t.kind)*t.fineMg,0)}};
+  return {gross:lock.reduce((s,l)=>s+l.deltaMg,0)+live.reduce((s,t)=>s+sign(t.kind)*t.grossMg,0),fine:lock.reduce((s,l)=>s+(l.fineMg||0),0)+live.reduce((s,t)=>s+sign(t.kind)*t.fineMg,0)}};
 
 type Dlg={title:string;msg?:string;ok?:string;input?:string;onOk:(v:string)=>void};
-const Ui=createContext<{ask:(d:Dlg)=>void;toast:(m:string)=>void}>(null as any);
+const Ui=createContext<{ask:(d:Dlg)=>void;toast:(m:string,undo?:()=>void)=>void}>(null as any);
 const P:Record<string,string>={home:'M3 11l9-8 9 8M5 10v10h14V10',workers:'M17 21v-2a4 4 0 0 0-4-4H7a4 4 0 0 0-4 4v2M10 11a4 4 0 1 0 0-8 4 4 0 0 0 0 8M21 21v-2a4 4 0 0 0-3-3.9',
   customers:'M3 7h18v13H3zM8 7V4h8v3',bill:'M6 2h12v20l-3-2-3 2-3-2-3 2zM9 8h6M9 12h6',ledger:'M3 4h18v16H3zM12 9a3 3 0 1 0 0 6 3 3 0 0 0 0-6',
   gear:'M12 9a3 3 0 1 0 0 6 3 3 0 0 0 0-6M12 2v3M12 19v3M2 12h3M19 12h3',sun:'M12 7a5 5 0 1 0 0 10 5 5 0 0 0 0-10M12 1v2M12 21v2M1 12h2M21 12h2',
@@ -22,14 +23,14 @@ const Field=({l,hint,children}:{l:string;hint?:string;children:any})=><label cla
 
 export default function App(){
   const [page,setPage]=useState<Page>('home');const [billId,setBillId]=useState('');const [dlg,setDlg]=useState<Dlg|null>(null);const [val,setVal]=useState('');
-  const [toast,setToast]=useState('');const [data,setData]=useState(false);const [fab,setFab]=useState(false);
+  const [toast,setToast]=useState<{m:string;undo?:()=>void}|null>(null);const [shop,setShop]=useState({...SHOP});const [data,setData]=useState(false);const [fab,setFab]=useState(false);
   const [theme,setTheme]=useState<string>(()=>{try{return localStorage.getItem('klog-theme')||'dark'}catch{return 'dark'}});
   useEffect(()=>{document.documentElement.dataset.theme=theme;try{localStorage.setItem('klog-theme',theme)}catch{}
     document.querySelector('meta[name=theme-color]')?.setAttribute('content',theme==='dark'?'#0F141A':'#F6F4EF')},[theme]);
   const queued=useLiveQuery(()=>db.outbox.where('synced').equals(0).count(),[])||0;const [st,setSt]=useState('Offline Ready');
   const sync=useCallback(async()=>{try{setSt('Syncing...');const r=await syncNow();setSt(r==='synced'?'Synced ✓':r==='local'?'Offline Ready':`Offline (${queued} queued)`)}catch{setSt(`Offline (${queued} queued)`)}},[queued]);
   useEffect(()=>{sync();window.addEventListener('online',sync);return()=>window.removeEventListener('online',sync)},[sync]);
-  const ui={ask:(d:Dlg)=>{setVal('');setDlg(d)},toast:(m:string)=>{setToast(m);setTimeout(()=>setToast(''),2500)}};
+  const ui={ask:(d:Dlg)=>{setVal('');setDlg(d)},toast:(m:string,undo?:()=>void)=>{setToast({m,undo});setTimeout(()=>setToast(null),undo?7000:2500)}};
   const title=NAV.find(n=>n[0]===page)![1];
   return <Ui.Provider value={ui}><div className="min-h-screen">
     <header className="sticky top-0 z-30 h-14 flex items-center gap-3 px-4 md:px-6" style={{background:'var(--bg)',borderBottom:'1px solid var(--bd)'}}>
@@ -49,11 +50,15 @@ export default function App(){
     <div className="md:hidden fixed right-4 bottom-20 z-40 flex flex-col items-end gap-2">
       {fab&&<><button className="btn2 shadow-lg" onClick={()=>{setPage('workers');setFab(false)}}>Worker Entry</button><button className="btn2 shadow-lg" onClick={()=>{setPage('customers');setFab(false)}}>Customer Entry</button></>}
       <button className="btn !w-14 !h-14 !rounded-full !px-0 shadow-lg grid place-items-center" aria-label="Quick entry" onClick={()=>setFab(!fab)}><Ic n="plus" s={26}/></button></div>
-    {toast&&<div className="fixed left-1/2 -translate-x-1/2 bottom-24 md:bottom-8 z-50 pill ok !text-sm !py-2 !px-4 shadow-lg">{toast}</div>}
-    {dlg&&<Modal onClose={()=>setDlg(null)}><h3 className="text-lg font-semibold mb-1">{dlg.title}</h3>{dlg.msg&&<p className="mut mb-3">{dlg.msg}</p>}
+    {toast&&<div className="fixed left-1/2 -translate-x-1/2 bottom-24 md:bottom-8 z-50 pill ok !text-sm !py-2 !px-4 shadow-lg">{toast.m}{toast.undo&&<button className="btn3 !min-h-[32px] !text-inherit underline" onClick={()=>{toast.undo!();setToast(null)}}>Undo</button>}</div>}
+    {dlg&&<Modal onClose={()=>setDlg(null)}><h3 className="text-lg font-semibold mb-1">{dlg.title}</h3>{dlg.msg&&<p className="mut mb-3 whitespace-pre-line">{dlg.msg}</p>}
       {dlg.input!==undefined&&<textarea className="inp mb-3" rows={3} placeholder={dlg.input} value={val} onChange={e=>setVal(e.target.value)}/>}
       <div className="flex gap-2 justify-end"><button className="btn2" onClick={()=>setDlg(null)}>Cancel</button><button className="btn" onClick={()=>{dlg.onOk(val);setDlg(null)}}>{dlg.ok||'Confirm'}</button></div></Modal>}
     {data&&<Modal onClose={()=>setData(false)}><h3 className="text-lg font-semibold mb-3">Data &amp; Sync</h3>
+      <div className="card !p-4 mb-3 space-y-3"><div className="lbl">Shop details (printed on bills)</div>
+        <input className="inp" placeholder="Workshop name" value={shop.name} onChange={e=>setShop({...shop,name:e.target.value})}/><input className="inp" placeholder="Phone" value={shop.phone} onChange={e=>setShop({...shop,phone:e.target.value})}/>
+        <input className="inp" placeholder="Address" value={shop.addr} onChange={e=>setShop({...shop,addr:e.target.value})}/><input className="inp" placeholder="Currency (KWD / PKR / USD)" value={shop.cur} onChange={e=>setShop({...shop,cur:e.target.value})}/>
+        <button className="btn w-full" onClick={()=>{Object.assign(SHOP,shop);try{localStorage.setItem('klog-shop',JSON.stringify(shop))}catch{}ui.toast('Shop details saved')}}>Save shop details</button></div>
       <div className="card !p-4 mb-3"><div className="lbl">Status</div><div className="num mt-1">{st}</div><div className="mut text-sm">{queued} change(s) waiting to sync</div>
         <button className="btn2 mt-3" onClick={sync}>Sync now</button></div>
       <div className="card !p-4"><div className="lbl mb-2">Local data</div><div className="flex flex-wrap gap-2">
@@ -94,7 +99,7 @@ function Home({go}:{go:(p:Page)=>void}){
       <button className="btn" onClick={()=>go('workers')}>+ Worker Entry</button><button className="btn" onClick={()=>go('customers')}>+ Customer Entry</button>
       <button className="btn2" onClick={()=>go('bill')}>Generate Bill</button><button className="btn2" onClick={()=>go('ledger')}>Monthly Statement</button></div>
     <div className="card"><div className="lbl mb-2">Alerts Center</div>{alerts.length===0&&<div className="mut">No alerts logged.</div>}
-      {alerts.map(a=><div key={a.id} className="py-3 hr flex flex-wrap items-center gap-x-3 gap-y-1"><span className="font-medium">{workers.find(w=>w.id===a.workerId)?.name}</span><span className="num">{g(a.heldMg)}</span>
+      {alerts.map(a=><div key={a.id} className="py-3 hr flex flex-wrap items-center gap-x-3 gap-y-1"><span className="font-medium">{workers.find(w=>w.id===a.workerId)?.name}</span><span className="num text-sm">flagged at {g(a.heldMg)} · now {g(held(txs,a.workerId).gross)}</span>
         {a.ackAt?<span className="pill ok">Acknowledged</span>:<span className="pill bad">Needs review</span>}<span className="mut text-xs ml-auto">{new Date(a.at).toLocaleString()}</span>
         {a.ackAt&&<div className="w-full mut text-sm">“{a.ackNote||'No note'}” — {new Date(a.ackAt).toLocaleString()}</div>}</div>)}</div></div>}
 
@@ -103,7 +108,8 @@ function TxRow({t,name,onVoid}:{t:any;name:string;onVoid:()=>void}){
     <div className="flex items-center gap-2"><span className="pill num">#{t.billNo}</span><span className="font-medium flex-1 truncate">{name}</span>
       {t.special&&<span className="pill gold">SPECIAL</span>}{t.voided?<span className="pill bad">VOID</span>:<span className={`pill ${out?'gold':'ok'}`}>{out?'OUT':'IN'}</span>}</div>
     <div className="flex items-center gap-3 mt-1 flex-wrap"><span className="num">{g(t.grossMg)} · {karat(t.purity)}</span>{t.labour>0&&<span className="num mut text-sm">labour {money(t.labour)}</span>}
-      <span className="mut text-xs ml-auto">{new Date(t.at).toLocaleString([], {dateStyle:'short',timeStyle:'short'})}</span>{!t.voided&&<button className="btn3" onClick={onVoid}>Void</button>}</div></div>}
+      <span className="mut text-xs ml-auto">{new Date(t.at).toLocaleString([], {dateStyle:'short',timeStyle:'short'})}</span>{!t.voided&&<button className="btn3" onClick={onVoid}>Void</button>}</div>
+    {t.voided&&<div className="mut text-xs mt-1">Voided{t.voidedAt?` ${new Date(t.voidedAt).toLocaleString()}`:''}{t.voidReason?` · ${t.voidReason}`:''}</div>}</div>}
 
 function Entry({mode,onSaved}:{mode:'worker'|'cust';onSaved?:(id:string)=>void}){
   const worker=mode==='worker';const {ask,toast}=useContext(Ui);const {txs,workers,custs}=useAll();const parties:any[]=worker?workers:custs;
@@ -112,8 +118,13 @@ function Entry({mode,onSaved}:{mode:'worker'|'cust';onSaved?:(id:string)=>void})
   const mg=toMg(w),party=parties.find(x=>x.id===p),r=rate?toMg(rate):party?.rate||0,pu=cp?Math.round(parseFloat(cp)*10):pur;
   const lab=!worker&&out?labour(mg,r,sp?toMg(sur):0):0;const kind=worker?(out?'worker_out':'worker_in'):(out?'cust_out':'cust_in');
   const hp=worker&&p?held(txs,p).gross:0;
-  const save=async()=>{const t=await addTx({kind,partyId:p,grossMg:mg,purity:pu,rate:r,sur:toMg(sur),special:sp&&!worker,paid:toMg(paid),ref,note});
-    setW('');setRef('');setNote('');setPaid('');toast(`Saved #${t.billNo}`);if(!worker&&out&&onSaved)onSaved(t.id)};
+  const doSave=async()=>{const t=await addTx({kind,partyId:p,grossMg:mg,purity:pu,rate:r,sur:toMg(sur),special:sp&&!worker,paid:toMg(paid),ref,note});
+    setW('');setRef('');setNote('');setPaid('');toast(`Saved #${t.billNo}`,()=>voidTx(t.id,'Undone right after saving'));if(!worker&&out&&onSaved)onSaved(t.id)};
+  const review=()=>{const mine=txs.filter(x=>x.partyId===p&&!x.voided);
+    const gb=mine.reduce((s,x)=>s+(x.kind==='cust_in'?x.grossMg:x.kind==='cust_out'?-x.grossMg:0),0),cb=mine.reduce((s,x)=>s+x.labour-x.paid,0);
+    const lines=[`${party?.name} · ${kind.replace('_',' ').toUpperCase()}`,`Gross ${g(mg)} · ${karat(pu)} (${pu})`,`Fine 24K ${g(fine(mg,pu))}`,
+      ...(worker?[`Held after: ${g(hp+(out?mg:-mg))}`]:out?[`Labour ${money(lab)} ${SHOP.cur}`,`Gold balance after: ${g(gb-mg)}`,`Cash balance after: ${money(cb+lab-toMg(paid))} ${SHOP.cur}`]:[`Gold balance after: ${g(gb+mg)}`])];
+    ask({title:'Review entry',msg:lines.join('\n'),ok:'Confirm & save',onOk:doSave})};
   return <div className="grid gap-6 lg:grid-cols-[minmax(0,440px)_minmax(0,1fr)]">
     <div className="card space-y-5"><div className="text-lg font-semibold">{worker?'Worker gold movement':'Customer work entry'}</div>
       <Field l={worker?'Worker':'Customer'}><select className="inp" value={p} onChange={e=>setP(e.target.value)}><option value="">Select…</option>
@@ -132,12 +143,12 @@ function Entry({mode,onSaved}:{mode:'worker'|'cust';onSaved?:(id:string)=>void})
         <div className="rounded-xl p-3 flex justify-between items-center" style={{background:'var(--goldtint)'}}><span className="mut">Labour auto-posted</span><span className="num text-xl gold">{money(lab)} {SHOP.cur}</span></div></>}
       <details><summary>More options</summary><div className="space-y-4 pt-2"><Field l="Custom touch % (optional)" hint="e.g. 91.6 overrides karat chips"><input className="inp num" inputMode="decimal" value={cp} onChange={e=>setCp(e.target.value)}/></Field>
         <Field l="Lot / job ref"><input className="inp" value={ref} onChange={e=>setRef(e.target.value)}/></Field><Field l="Notes"><input className="inp" value={note} onChange={e=>setNote(e.target.value)}/></Field></div></details>
-      <div className="sticky bottom-[84px] md:bottom-0 pt-3" style={{background:'linear-gradient(transparent,var(--card) 30%)'}}><button className="btn w-full" disabled={!p||!mg} onClick={save}>Save Entry</button></div></div>
+      <div className="sticky bottom-[84px] md:bottom-0 pt-3" style={{background:'linear-gradient(transparent,var(--card) 30%)'}}><button className="btn w-full" disabled={!p||!mg} onClick={review}>Review &amp; Save</button>{(!p||!mg)&&<div className="mut text-sm text-center mt-2">{!p?`Select a ${worker?'worker':'customer'} first`:'Enter a weight to continue'}</div>}</div></div>
     <div className="space-y-6">
       {worker&&<div className="card"><div className="lbl mb-1">Worker balances</div>{workers.map(x=>{const h=held(txs,x.id);return <div key={x.id} className="py-3 hr flex items-center gap-3"><span className="font-medium flex-1">{x.name}</span>
         {over(h.gross)&&<span className="pill bad">&gt; 500g · +{g(Math.abs(h.gross)-LIMIT)}</span>}<span className="num">{g(h.gross)}</span><span className="num mut text-sm hidden sm:inline">24K {g(h.fine)}</span></div>})}</div>}
       <div className="card"><div className="lbl mb-1">Recent entries</div>{txs.filter(t=>worker?t.kind.startsWith('worker_'):t.kind.startsWith('cust_')).slice(0,20).map(t=>
-        <TxRow key={t.id} t={t} name={parties.find((x:any)=>x.id===t.partyId)?.name||'—'} onVoid={()=>ask({title:`Void #${t.billNo}?`,msg:'The entry stays in the audit trail but no longer counts.',ok:'Void entry',onOk:()=>voidTx(t.id)})}/>)}</div></div></div>}
+        <TxRow key={t.id} t={t} name={parties.find((x:any)=>x.id===t.partyId)?.name||'—'} onVoid={()=>ask({title:`Void #${t.billNo}?`,msg:'The entry stays in the audit trail but no longer counts. A reason is required.',input:'Reason for voiding',ok:'Void entry',onOk:rs=>{if(!rs.trim())toast('Void cancelled — reason required');else voidTx(t.id,rs.trim())}})}/>)}</div></div></div>}
 
 function Bill({id,setId}:{id:string;setId:(s:string)=>void}){
   const {txs,custs,workers}=useAll();const outs=txs.filter(t=>t.kind==='cust_out'&&!t.voided);const t=txs.find(x=>x.id===id)||outs[0];
@@ -147,13 +158,13 @@ function Bill({id,setId}:{id:string;setId:(s:string)=>void}){
   const goldBal=mine.reduce((s,x)=>s+(x.kind==='cust_in'?x.grossMg:x.kind==='cust_out'?-x.grossMg:0),0),cashBal=mine.reduce((s,x)=>s+x.labour-x.paid,0);
   const R=({a,b,v}:{a:string;b:string;v:any})=><div className="flex justify-between gap-3 py-1 text-sm" style={{borderBottom:'1px dotted #CFC9BA'}}><span>{a} <span dir="rtl" style={{color:'#5B6575'}}>{b}</span></span><span className="num text-right">{v}</span></div>;
   const copy=(m:boolean)=><div className={`paper mx-auto ${w80?'w-[302px]':'max-w-xl'}`}>
-    <div className="text-center mb-3"><div className="font-bold text-lg">{SHOP.name}</div><div dir="rtl" className="font-semibold">{SHOP.ar}</div><div className="text-xs" style={{color:'#5B6575'}}>{SHOP.phone} · {SHOP.addr}</div>
+    <div className="text-center mb-3"><div className="font-bold text-lg">{SHOP.name}</div><div dir="rtl" className="font-semibold">{SHOP.ar}</div><div className="text-xs" style={{color:'#5B6575'}}>{[SHOP.phone,SHOP.addr].filter(Boolean).join(' · ')}</div>
       <div className="mt-2 inline-block px-3 py-0.5 rounded-full text-xs font-bold" style={{background:'#EFE6C8',color:'#6B4F0D'}}>{m?'MERCHANT COPY · نسخة التاجر':'CUSTOMER COPY · نسخة العميل'}</div></div>
     <R a="Bill #" b="رقم" v={t.billNo}/><R a="Date" b="التاريخ" v={new Date(t.at).toLocaleString()}/><R a="Customer" b="العميل" v={c?.name}/>{t.special&&<R a="Work type" b="نوع" v={<b>★ SPECIAL WORK · عمل خاص</b>}/>}
     <R a="Gross weight" b="الوزن" v={g(t.grossMg)}/><R a="Karat / purity" b="العيار" v={`${karat(t.purity)} · ${t.purity}`}/>
     {m&&<><R a="24K fine" b="الصافي" v={g(t.fineMg)}/><R a="Lot / worker" b="الورشة" v={`${t.ref||'-'}${workers.find(w=>w.name===t.ref)?` (${t.ref})`:''}`}/></>}
     <R a="Labour rate / g" b="سعر الأجرة" v={money(t.rate)}/><R a="Total labour" b="الأجرة" v={<b>{money(t.labour)} {SHOP.cur}</b>}/><R a="Payment received" b="المدفوع" v={money(t.paid)}/>
-    <R a="Gold balance" b="رصيد الذهب" v={g(goldBal)}/><R a="Cash balance" b="الرصيد النقدي" v={`${money(cashBal)} ${SHOP.cur}`}/>{m&&t.note&&<R a="Notes" b="" v={t.note}/>}</div>;
+    <R a="Gold balance" b="رصيد الذهب" v={goldBal===0?'Settled':`${g(Math.abs(goldBal))} — ${goldBal>0?'held for customer':'owed by customer'}`}/><R a="Cash balance" b="الرصيد النقدي" v={cashBal===0?'Settled':`${money(Math.abs(cashBal))} ${SHOP.cur} — ${cashBal>0?'owed by customer':'owed to customer'}`}/>{m&&t.note&&<R a="Notes" b="" v={t.note}/>}</div>;
   return <div className="space-y-5"><div className="card flex flex-wrap gap-3 items-end"><div className="min-w-[220px] flex-1"><Field l="Bill"><select className="inp" value={t.id} onChange={e=>setId(e.target.value)}>
       {outs.map(o=><option key={o.id} value={o.id}>#{o.billNo} · {custs.find(x=>x.id===o.partyId)?.name} · {g(o.grossMg)}</option>)}</select></Field></div>
     <div className="seg min-w-[260px]">{(['both','merchant','customer'] as const).map(v=><button key={v} className={view===v?'on':''} onClick={()=>setView(v)}>{v[0].toUpperCase()+v.slice(1)}</button>)}</div>
@@ -167,10 +178,12 @@ function Ledger(){
     {tab==='locker'?<Locker/>:<Stmt/>}</div>}
 
 function Locker(){
-  const {toast}=useContext(Ui);const {txs,lock}=useAll();const L=lockerOf(txs,lock);const [a,setA]=useState('');const [adj,setAdj]=useState('');
+  const {toast}=useContext(Ui);const {txs,lock,workers,custs}=useAll();const L=lockerOf(txs,lock);const [a,setA]=useState('');const [adj,setAdj]=useState('');const [reason,setReason]=useState('');const [ap,setAp]=useState(999);
   const live=txs.filter(t=>!t.voided),S=(k:string)=>live.filter(t=>t.kind===k).reduce((s,t)=>s+t.grossMg,0),LK=(k:string)=>lock.filter(l=>l.kind===k).reduce((s,l)=>s+l.deltaMg,0);
   const lines:[string,number][]=[['Opening balance',LK('opening')],['+ Customer gold in',S('cust_in')],['+ Worker returned',S('worker_in')],['− Worker issued',-S('worker_out')],['− Customer delivered',-S('cust_out')],['± Verified adjustments',LK('adjust')]];
-  const rows=[...lock.map(l=>({at:l.at,d:l.kind==='audit'?'Audit · '+l.note:l.note||l.kind,mg:l.deltaMg})),...live.filter(t=>sign(t.kind)).map(t=>({at:t.at,d:`#${t.billNo} ${t.kind.replace('_',' ')}`,mg:sign(t.kind)*t.grossMg}))].sort((x,y)=>y.at-x.at);
+  const nm=(id:string)=>workers.find(w=>w.id===id)?.name||custs.find(c=>c.id===id)?.name||'';
+  const asc=[...lock.map(l=>({at:l.at,d:l.kind==='audit'?'Audit · '+l.note:l.note||l.kind,mg:l.deltaMg})),...live.filter(t=>sign(t.kind)).map(t=>({at:t.at,d:`#${t.billNo} ${nm(t.partyId)} · ${t.kind.replace('_',' ')}`,mg:sign(t.kind)*t.grossMg}))].sort((x,y)=>x.at-y.at);
+  let rn=0;const rows=asc.map(r=>({...r,run:(rn+=r.mg)})).reverse();
   const v=toMg(a)-L.gross;
   return <div className="grid gap-6 lg:grid-cols-2"><div className="space-y-6">
     <div className="card"><div className="lbl mb-2">Locker formula</div>{lines.map(([l,x])=><div key={l} className="flex justify-between py-1.5"><span className="mut">{l}</span><span className="num">{g(x)}</span></div>)}
@@ -178,9 +191,11 @@ function Locker(){
     <div className="card space-y-3"><div className="lbl">Physical scale audit</div><Field l="Actual scale weight (g)"><input className="inp num" inputMode="decimal" placeholder="0.000" value={a} onChange={e=>setA(e.target.value)}/></Field>
       {a&&<div className={`pill ${v?'bad':'ok'} !text-sm`}>Variance {v>0?'+':''}{g(v)}</div>}
       <button className="btn w-full" disabled={!a} onClick={()=>{audit(L.gross,toMg(a));setA('');toast('Reconciliation recorded')}}>Record reconciliation</button>
-      <div className="hr pt-3"/><Field l="Verified adjustment (g, + or −)"><input className="inp num" value={adj} onChange={e=>setAdj(e.target.value)} placeholder="-1.250"/></Field>
-      <button className="btn2 w-full" disabled={!adj} onClick={()=>{const neg=adj.trim().startsWith('-');adjust((neg?-1:1)*toMg(adj.replace('-','')),'Verified adjustment');setAdj('');toast('Adjustment posted')}}>Post adjustment</button></div></div>
-    <div className="card"><div className="lbl mb-1">Vault movement log</div>{rows.map((r,i)=><div key={i} className="flex justify-between gap-3 py-2.5 hr text-sm"><span><span className="mut num">{new Date(r.at).toLocaleDateString()}</span> {r.d}</span><span className={`num ${r.mg<0?'':'okc'}`}>{r.mg>0?'+':''}{g(r.mg)}</span></div>)}</div></div>}
+      <div className="hr pt-3"/><Field l="Adjustment (signed grams, e.g. -1.250 or +0.500)"><input className="inp num" value={adj} onChange={e=>setAdj(e.target.value)} placeholder="-1.250"/></Field>
+      <div className="flex gap-2 flex-wrap">{[[999,'24K'],[916,'22K'],[875,'21K'],[750,'18K']].map(([v,l])=><button key={v} type="button" className={`chip ${ap===v?'on':''}`} onClick={()=>setAp(v as number)}>{l}</button>)}</div>
+      <Field l="Reason (required)"><input className="inp" value={reason} onChange={e=>setReason(e.target.value)}/></Field>
+      <button className="btn2 w-full" disabled={!adj||!reason.trim()} onClick={()=>{const neg=adj.trim().startsWith('-');const x=toMg(adj.replace(/[-+]/g,''));adjust((neg?-1:1)*x,`Adjustment: ${reason.trim()}`,ap);setAdj('');setReason('');toast('Adjustment posted')}}>Post adjustment</button></div></div>
+    <div className="card"><div className="lbl mb-1">Vault movement log</div>{rows.map((r,i)=><div key={i} className="flex justify-between gap-3 py-2.5 hr text-sm"><span><span className="mut num">{new Date(r.at).toLocaleDateString()}</span> {r.d}</span><span className="text-right"><span className={`num ${r.mg<0?'':'okc'}`}>{r.mg>0?'+':''}{g(r.mg)}</span><div className="num mut text-xs">= {g(r.run)}</div></span></div>)}</div></div>}
 
 function Stmt(){
   const {txs,workers,custs}=useAll();const n=new Date();const [m,setM]=useState(`${n.getFullYear()}-${String(n.getMonth()+1).padStart(2,'0')}`);

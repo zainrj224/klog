@@ -1,12 +1,14 @@
 import Dexie,{Table} from 'dexie';import {v7 as uuid} from 'uuid';import {createClient} from '@supabase/supabase-js';
 import {fine,labour,held,over} from './lib';
-export interface Tx{id:string;billNo:number;kind:string;partyId:string;grossMg:number;purity:number;fineMg:number;rate:number;labour:number;paid:number;special:boolean;ref:string;note:string;voided:boolean;at:number}
+export interface Tx{id:string;billNo:number;kind:string;partyId:string;grossMg:number;purity:number;fineMg:number;rate:number;labour:number;paid:number;special:boolean;ref:string;note:string;voided:boolean;voidReason?:string;voidedAt?:number;at:number}
 class DB extends Dexie{
   workers!:Table<{id:string;name:string}>;customers!:Table<{id:string;name:string;rate:number}>;txs!:Table<Tx>;
-  locker!:Table<{id:string;kind:string;deltaMg:number;systemMg?:number;actualMg?:number;note:string;at:number}>;
+  locker!:Table<{id:string;kind:string;deltaMg:number;fineMg?:number;systemMg?:number;actualMg?:number;note:string;at:number}>;
   alerts!:Table<{id:string;workerId:string;heldMg:number;ackNote?:string;ackAt?:number;at:number}>;
   outbox!:Table<{seq?:number;opId:string;entity:string;op:string;payload:any;at:number;synced:number}>;
-  constructor(){super('klog');this.version(1).stores({workers:'id',customers:'id',txs:'id,kind,partyId,at',locker:'id,at',alerts:'id,workerId',outbox:'++seq,synced'});}
+  constructor(){super('klog');this.version(1).stores({workers:'id',customers:'id',txs:'id,kind,partyId,at',locker:'id,at',alerts:'id,workerId',outbox:'++seq,synced'});
+    this.version(2).stores({workers:'id',customers:'id',txs:'id,kind,partyId,at',locker:'id,at',alerts:'id,workerId',outbox:'++seq,synced'})
+      .upgrade(tx=>tx.table('locker').toCollection().modify((l:any)=>{if(l.kind==='opening'&&l.fineMg==null)l.fineMg=Math.round(l.deltaMg*0.916)}));}
 }
 export const db=new DB();
 const enq=(entity:string,op:string,payload:any)=>db.outbox.add({opId:uuid(),entity,op,payload,at:Date.now(),synced:0});
@@ -21,8 +23,8 @@ export async function addTx(p:{kind:string;partyId:string;grossMg:number;purity:
     return t;
   });
 }
-export async function voidTx(id:string){ // never delete: flag + outbox op
-  const t=await db.txs.get(id);if(!t)return;await db.txs.update(id,{voided:true});await enq('txs','void',{id});
+export async function voidTx(id:string,reason=''){ // never delete: flag + outbox op
+  const t=await db.txs.get(id);if(!t)return;await db.txs.update(id,{voided:true,voidReason:reason,voidedAt:Date.now()});await enq('txs','void',{id,reason});
   if(t.kind.startsWith('worker_'))await checkAlert(t.partyId);
 }
 async function checkAlert(workerId:string){
@@ -34,15 +36,15 @@ export async function ack(id:string,note:string){await db.alerts.update(id,{ackN
 export async function audit(systemMg:number,actualMg:number){
   const l={id:uuid(),kind:'audit',deltaMg:0,systemMg,actualMg,note:`Variance ${actualMg-systemMg}mg`,at:Date.now()};await db.locker.add(l);await enq('locker','create',l);
 }
-export async function adjust(deltaMg:number,note:string){const l={id:uuid(),kind:'adjust',deltaMg,note,at:Date.now()};await db.locker.add(l);await enq('locker','create',l);}
+export async function adjust(deltaMg:number,note:string,purity=999){const l={id:uuid(),kind:'adjust',deltaMg,fineMg:Math.round(deltaMg*purity/1000),note,at:Date.now()};await db.locker.add(l);await enq('locker','create',l);}
 
 export async function clearAll(){await Promise.all([db.workers,db.customers,db.txs,db.locker,db.alerts,db.outbox].map(t=>t.clear()));}
 export async function seedIfEmpty(){if(await db.workers.count())return;await seed();}
 export async function seed(){
-  await clearAll();const D=86400000,ago=(d:number)=>Date.now()-d*D;
+  await clearAll();let tk=0;const ago=(d:number)=>{const x=new Date();x.setDate(x.getDate()-d);const m=(tk++*47)%540;x.setHours(8+Math.floor(m/60),m%60,0,0);return Math.min(x.getTime(),Date.now())};
   const W=['Ahmed','Bilal','Karim'].map(name=>({id:uuid(),name}));await db.workers.bulkAdd(W);
   const C=[['Al-Noor Jewelers',1500],['Zahra Gold',2500],['Gulf Gold Trading',1000]].map(([name,rate])=>({id:uuid(),name:name as string,rate:rate as number}));await db.customers.bulkAdd(C);
-  await db.locker.add({id:uuid(),kind:'opening',deltaMg:1000000,note:'Opening balance',at:ago(10)});
+  await db.locker.add({id:uuid(),kind:'opening',deltaMg:1000000,fineMg:916000,note:'Opening balance',at:ago(10)});
   const [a,b,k]=W.map(w=>w.id),[noor,zahra,gulf]=C.map(c=>c.id);
   for(const [d,mg] of [[6,250000],[4,200000],[1,150000]]) await addTx({kind:'worker_out',partyId:b,grossMg:mg,purity:916,ref:`LOT-B${d}`,at:ago(d)});
   await addTx({kind:'worker_in',partyId:b,grossMg:57650,purity:916,ref:'LOT-B6 finished',at:ago(2)});
