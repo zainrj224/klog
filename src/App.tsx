@@ -1,11 +1,12 @@
 import {createContext,useCallback,useContext,useEffect,useRef,useState} from 'react';import {useLiveQuery} from 'dexie-react-hooks';
-import {db,addTx,voidTx,ack,audit,adjust,seed,clearAll,syncNow,startLive,addParty,setRate,getKey,setKey,devName,setDevName,platform} from './db';
+import {db,addTx,voidTx,ack,audit,adjust,seed,clearAll,syncNow,startLive,connectSync,addParty,setRate,getKey,setKey,devName,setDevName,platform} from './db';
 import {g,money,toMg,sign,fine,labour,held,over,alertText,LIMIT} from './lib';
 const SHOP:any={name:'KLOG Workshop',ar:'ورشة كلوج للذهب',phone:'',addr:'Hawally, Kuwait',cur:'KWD'};
 try{Object.assign(SHOP,JSON.parse(localStorage.getItem('klog-shop')||'{}'))}catch{}
 let LANG='en';
 const AR:Record<string,string>={'Home': 'الرئيسية', 'Workers': 'العمال', 'Customers': 'العملاء', 'Bill': 'الفاتورة', 'Locker & Stmt': 'الخزنة والكشف', 'Locker': 'الخزنة', 'Gold in Locker': 'ذهب الخزنة', 'Workers Gold': 'ذهب العمال', 'Customers & Special Work': 'العملاء والعمل الخاص', 'Profit Engine': 'الأرباح', 'Day': 'يوم', 'Week': 'أسبوع', 'Month': 'شهر', '+ Worker Entry': '+ إدخال عامل', '+ Customer Entry': '+ إدخال عميل', 'Generate Bill': 'إنشاء فاتورة', 'Monthly Statement': 'كشف شهري', 'Alerts Center': 'مركز التنبيهات', 'Audit / Adjust': 'جرد / تعديل', 'Review': 'مراجعة', 'Acknowledge': 'تأكيد الاستلام', 'Give / Out': 'تسليم / صرف', 'Take / In': 'استلام / وارد', 'Work Out': 'تسليم عمل', 'Gold In': 'ذهب وارد', 'Gross weight (g)': 'الوزن الإجمالي (غ)', 'Karat / purity': 'العيار', 'Fine 24K': 'صافي 24K', 'Standard Work': 'عمل عادي', 'Special Work': 'عمل خاص', 'Labour rate / g': 'أجرة الغرام', 'Payment received': 'المدفوع', 'Labour auto-posted': 'الأجرة المحتسبة', 'More options': 'خيارات إضافية', 'Review & Save': 'مراجعة وحفظ', 'Recent entries': 'آخر الحركات', 'Worker balances': 'أرصدة العمال', 'Locker Vault': 'خزنة الذهب', 'Locker formula': 'معادلة الخزنة', 'Current locker gold': 'ذهب الخزنة الحالي', 'Physical scale audit': 'جرد الميزان', 'Record reconciliation': 'تسجيل المطابقة', 'Void': 'إلغاء', 'Save shop details': 'حفظ بيانات المحل', 'Sync now': 'مزامنة الآن', 'Print / PDF': 'طباعة / PDF', 'Share CSV': 'مشاركة CSV', 'Data & Sync': 'البيانات والمزامنة', 'Share to WhatsApp': 'مشاركة عبر واتساب', 'Worker': 'العامل', 'Customer': 'العميل', 'Month ': 'الشهر', 'Scope': 'النطاق', 'Entire Workshop': 'كل الورشة', 'Save Entry': 'حفظ'};
 const tr=(s:string)=>LANG==='ar'&&AR[s]||s;
+const SYNC_MSG:Record<string,string>={short:'Passcode must be at least 6 characters',unreachable:'Cannot reach the server — check your internet',wrong:'Wrong passcode — use the one from your first device',error:'Server error — try again'};
 type Page='home'|'workers'|'customers'|'bill'|'ledger';
 const karat=(p:number)=>({999:'24K',916:'22K',875:'21K',750:'18K'} as any)[p]||`${p/10}%`;
 const useAll=()=>({txs:useLiveQuery(()=>db.txs.orderBy('at').reverse().toArray(),[])||[],workers:useLiveQuery(()=>db.workers.toArray(),[])||[],
@@ -40,6 +41,7 @@ export default function App(){
     window.addEventListener('online',on);window.addEventListener('offline',off);window.addEventListener('focus',go);document.addEventListener('visibilitychange',go);
     return()=>{clearInterval(iv);window.removeEventListener('online',on);window.removeEventListener('offline',off);window.removeEventListener('focus',go);document.removeEventListener('visibilitychange',go)}},[]);
   useEffect(()=>startLive(()=>{syncRef.current()},setLive),[kv]);
+  useEffect(()=>{const f=()=>{setPk(getKey());setKv(v=>v+1);syncRef.current()};window.addEventListener('klog-key',f);return()=>window.removeEventListener('klog-key',f)},[]);
   const ui={openTx:setTxId,openParty:(id:string)=>{setPartyId(id);setTxId('')},ask:(d:Dlg)=>{setVal('');setDlg(d)},toast:(m:string,undo?:()=>void)=>{setToast({m,undo});setTimeout(()=>setToast(null),undo?7000:2500)}};
   const title=tr(NAV.find(n=>n[0]===page)![1]);
   const skind=!getKey()?'local':!online?'bad':st==='Syncing...'?'syncing':(st==='Synced ✓'&&queued===0)?'ok':'bad';
@@ -74,7 +76,7 @@ export default function App(){
       <div className="card !p-4 mb-3 space-y-3"><div className="lbl">Multi-device sync &amp; this device</div>
         <input className="inp" type="password" placeholder="Workshop passcode (same on every device)" value={pk} onChange={e=>setPk(e.target.value)}/>
         <input className="inp" placeholder="This device name, e.g. Ali – phone" value={dn} onChange={e=>setDn(e.target.value)}/>
-        <button className="btn w-full" onClick={()=>{setKey(pk.trim());setDevName(dn.trim());ui.toast(pk.trim()?'Sync enabled':'Sync turned off');setKv(v=>v+1);sync()}}>Save &amp; sync</button>
+        <button className="btn w-full" onClick={async()=>{if(!pk.trim()){setKey('');setDevName(dn.trim());window.dispatchEvent(new Event('klog-key'));ui.toast('Sync turned off');return}const r=await connectSync(pk.trim(),dn.trim());ui.toast(r==='ok'?'Sync is on':SYNC_MSG[r])}}>Save &amp; sync</button>
         <div className="mut text-xs">Detected: {platform()}</div></div>
       <div className="card !p-4 mb-3 space-y-3"><div className="lbl">Shop details (printed on bills)</div>
         <input className="inp" placeholder="Workshop name" value={shop.name} onChange={e=>setShop({...shop,name:e.target.value})}/><input className="inp" placeholder="Phone" value={shop.phone} onChange={e=>setShop({...shop,phone:e.target.value})}/>
@@ -102,6 +104,7 @@ function Home({go,hist}:{go:(p:Page)=>void;hist:()=>void}){
   from.setHours(0,0,0,0);const inR=live.filter(t=>t.at>=from.getTime());
   const sp=live.filter(t=>t.kind==='cust_out'&&t.special);const flagged=workers.filter(w=>over(held(txs,w.id).gross));const open=alerts.filter(a=>!a.ackAt);
   return <div className="space-y-6">
+    {!getKey()&&<SyncSetup/>}
     {workers.length===0&&custs.length===0&&<div className="card space-y-3"><div className="font-semibold">Welcome to KLOG</div><div className="mut">Start by adding your workers and customers, then record gold movements.</div>
       <div className="flex flex-wrap gap-2"><button className="btn" onClick={()=>go('workers')}>Add workers</button><button className="btn" onClick={()=>go('customers')}>Add customers</button>
       {!getKey()&&<button className="btn2" onClick={()=>ask({title:'Load sample data?',msg:'Demo workers, customers and entries for testing only. Not for a live workshop.',ok:'Load sample',onOk:()=>{seed()}})}>Load sample data</button>}</div></div>}
@@ -321,3 +324,11 @@ function AddParty({worker,onClose}:{worker:boolean;onClose:()=>void}){
       {!worker&&<Field l="Default labour rate / g" hint="e.g. 1.500"><input className="inp num" inputMode="decimal" value={r} onChange={e=>setR(e.target.value)}/></Field>}</div>
     <div className="flex gap-2 justify-end mt-4"><button className="btn2" onClick={onClose}>Cancel</button>
       <button className="btn" disabled={!n.trim()} onClick={async()=>{await addParty(worker?'worker':'cust',n.trim(),toMg(r));toast('Added '+n.trim());onClose()}}>Add</button></div></Modal>}
+
+function SyncSetup(){
+  const {toast}=useContext(Ui);const [p,setP]=useState('');const [dn,setDn]=useState(devName());const [busy,setBusy]=useState(false);
+  return <div className="card space-y-3" style={{borderColor:'var(--gold)'}}><div className="font-semibold">Turn on live sync</div>
+    <div className="mut text-sm">Sync is OFF on this device, so your data is not shared. On your first device, choose a workshop passcode (6+ characters). On every other device, enter that same passcode.</div>
+    <input className="inp" type="password" placeholder="Workshop passcode" value={p} onChange={e=>setP(e.target.value)}/>
+    <input className="inp" placeholder="This device name, e.g. Ali – phone" value={dn} onChange={e=>setDn(e.target.value)}/>
+    <button className="btn w-full" disabled={busy||!p.trim()} onClick={async()=>{setBusy(true);const r=await connectSync(p.trim(),dn.trim());setBusy(false);toast(r==='ok'?'Sync is on':SYNC_MSG[r])}}>{busy?'Connecting…':'Turn on sync'}</button></div>}

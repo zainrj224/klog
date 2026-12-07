@@ -111,3 +111,11 @@ export function startLive(onChange:()=>void,onState:(open:boolean)=>void){
     ws.onclose=()=>{onState(false);if(!closed)timer=setTimeout(open,Math.min(1000*2**retry++,15000))};ws.onerror=()=>{try{ws?.close()}catch{}}};
   open();const ping=setInterval(()=>{try{if(ws&&ws.readyState===1)ws.send('ping')}catch{}},25000);
   return()=>{closed=true;clearInterval(ping);clearTimeout(timer);try{ws?.close()}catch{}}}
+
+export async function connectSync(pass:string,dev:string):Promise<'ok'|'short'|'unreachable'|'wrong'|'error'>{
+  if(pass.length<6)return 'short';let cfg=false;
+  try{cfg=!!(await (await fetch(API()+'/api/status')).json()).configured}catch{return 'unreachable'}
+  if(!cfg){try{const r=await fetch(API()+'/api/setup',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({passcode:pass})});if(!r.ok&&r.status!==409)return 'error'}catch{return 'unreachable'}}
+  setKey(pass);setDevName(dev);const r=await syncNow();
+  if(r==='auth'){setKey('');return 'wrong'}if(r==='noserver')return 'error';
+  window.dispatchEvent(new Event('klog-key'));return 'ok'}

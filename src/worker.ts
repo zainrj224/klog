@@ -1,6 +1,7 @@
 import { DurableObject } from "cloudflare:workers";
-const CORS: Record<string, string> = { "access-control-allow-origin": "*", "access-control-allow-headers": "content-type,x-klog-key", "access-control-allow-methods": "POST,OPTIONS" };
+const CORS: Record<string, string> = { "access-control-allow-origin": "*", "access-control-allow-headers": "content-type,x-klog-key", "access-control-allow-methods": "GET,POST,OPTIONS" };
 const json = (o: any, s = 200) => new Response(JSON.stringify(o), { status: s, headers: { "content-type": "application/json", ...CORS } });
+const sha = async (s: string) => [...new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode("klog:" + s)))].map((b) => b.toString(16).padStart(2, "0")).join("");
 const ENTITIES = ["workers", "customers", "txs", "locker", "alerts", "history"];
 
 // One shared SQLite-backed Durable Object holds every workshop record; devices push/pull deltas by sequence number.
@@ -9,6 +10,7 @@ export class KlogDB extends DurableObject {
     super(ctx, env);
     ctx.storage.sql.exec("CREATE TABLE IF NOT EXISTS rec(entity TEXT NOT NULL,id TEXT NOT NULL,data TEXT NOT NULL,u INTEGER NOT NULL,seq INTEGER NOT NULL,PRIMARY KEY(entity,id))");
     ctx.storage.sql.exec("CREATE INDEX IF NOT EXISTS rec_seq ON rec(seq)");
+    ctx.storage.sql.exec("CREATE TABLE IF NOT EXISTS meta(k TEXT PRIMARY KEY,v TEXT NOT NULL)");
   }
   // Live channel: every connected device is told instantly when anything changes.
   async fetch(_req: Request) {
@@ -19,6 +21,9 @@ export class KlogDB extends DurableObject {
   }
   webSocketMessage(ws: any, m: any) { try { if (m === "ping") ws.send("pong"); } catch {} }
   webSocketClose(ws: any) { try { ws.close(); } catch {} }
+  hasPass() { return !!(this as any).ctx.storage.sql.exec("SELECT v FROM meta WHERE k='pass'").toArray()[0]; }
+  checkPass(h: string) { const r = (this as any).ctx.storage.sql.exec("SELECT v FROM meta WHERE k='pass'").toArray()[0] as any; return !!r && r.v === h; }
+  setPass(h: string) { if (this.hasPass()) return false; (this as any).ctx.storage.sql.exec("INSERT INTO meta(k,v) VALUES('pass',?)", h); return true; }
   sync(since: number, records: any[]) {
     const sql = (this as any).ctx.storage.sql;
     let applied = 0;
@@ -40,21 +45,30 @@ export class KlogDB extends DurableObject {
 export default {
   async fetch(req: Request, env: any) {
     const url = new URL(req.url);
-    if (url.pathname.startsWith("/api/")) {
-      if (req.method === "OPTIONS") return new Response(null, { status: 204, headers: CORS });
-      if (url.pathname === "/api/ws") {
-        if (!env.KLOG_PASSCODE) return json({ error: "not_configured" }, 503);
-        if (url.searchParams.get("key") !== env.KLOG_PASSCODE) return json({ error: "unauthorized" }, 401);
-        if (req.headers.get("upgrade") !== "websocket") return json({ error: "expected_websocket" }, 426);
-        return env.KLOG.get(env.KLOG.idFromName("main")).fetch(req);
-      }
-      if (url.pathname !== "/api/sync" || req.method !== "POST") return json({ error: "not_found" }, 404);
-      if (!env.KLOG_PASSCODE) return json({ error: "not_configured" }, 503);
-      if (req.headers.get("x-klog-key") !== env.KLOG_PASSCODE) return json({ error: "unauthorized" }, 401);
+    if (!url.pathname.startsWith("/api/")) return env.ASSETS.fetch(req);
+    if (req.method === "OPTIONS") return new Response(null, { status: 204, headers: CORS });
+    const stub = env.KLOG.get(env.KLOG.idFromName("main"));
+    const configured = async () => !!env.KLOG_PASSCODE || (await stub.hasPass());
+    const authed = async (key: string) => (env.KLOG_PASSCODE ? key === env.KLOG_PASSCODE : !!key && (await stub.checkPass(await sha(key))));
+    if (url.pathname === "/api/status") return json({ configured: await configured() });
+    if (url.pathname === "/api/setup" && req.method === "POST") {
+      if (env.KLOG_PASSCODE) return json({ error: "managed" }, 409);
       const b: any = await req.json().catch(() => ({}));
-      const stub = env.KLOG.get(env.KLOG.idFromName("main"));
+      if (typeof b.passcode !== "string" || b.passcode.length < 6) return json({ error: "too_short" }, 400);
+      return (await stub.setPass(await sha(b.passcode))) ? json({ ok: true }) : json({ error: "already_set" }, 409);
+    }
+    if (url.pathname === "/api/ws") {
+      if (!(await configured())) return json({ error: "not_configured" }, 503);
+      if (!(await authed(url.searchParams.get("key") || ""))) return json({ error: "unauthorized" }, 401);
+      if (req.headers.get("upgrade") !== "websocket") return json({ error: "expected_websocket" }, 426);
+      return stub.fetch(req);
+    }
+    if (url.pathname === "/api/sync" && req.method === "POST") {
+      if (!(await configured())) return json({ error: "not_configured" }, 503);
+      if (!(await authed(req.headers.get("x-klog-key") || ""))) return json({ error: "unauthorized" }, 401);
+      const b: any = await req.json().catch(() => ({}));
       return json(await stub.sync(Number(b.since) || 0, Array.isArray(b.records) ? b.records.slice(0, 500) : []));
     }
-    return env.ASSETS.fetch(req);
+    return json({ error: "not_found" }, 404);
   },
 };
