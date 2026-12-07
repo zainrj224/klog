@@ -1,45 +1,47 @@
-import Dexie,{Table} from 'dexie';import {v7 as uuid} from 'uuid';import {createClient} from '@supabase/supabase-js';
-import {fine,labour,held,over} from './lib';
-export interface Tx{id:string;billNo:number;kind:string;partyId:string;grossMg:number;purity:number;fineMg:number;rate:number;labour:number;paid:number;special:boolean;ref:string;note:string;voided:boolean;voidReason?:string;voidedAt?:number;at:number}
+import Dexie,{Table} from 'dexie';import {v7 as uuid} from 'uuid';import {fine,labour,held,over,g} from './lib';
+export interface Tx{id:string;billNo:number;kind:string;partyId:string;grossMg:number;purity:number;fineMg:number;rate:number;labour:number;paid:number;special:boolean;ref:string;note:string;voided:boolean;voidReason?:string;voidedAt?:number;at:number;u?:number}
 class DB extends Dexie{
   workers!:Table<{id:string;name:string}>;customers!:Table<{id:string;name:string;rate:number}>;txs!:Table<Tx>;
   locker!:Table<{id:string;kind:string;deltaMg:number;fineMg?:number;systemMg?:number;actualMg?:number;note:string;at:number}>;
   alerts!:Table<{id:string;workerId:string;heldMg:number;ackNote?:string;ackAt?:number;at:number}>;
+  history!:Table<any>;
   outbox!:Table<{seq?:number;opId:string;entity:string;op:string;payload:any;at:number;synced:number}>;
   constructor(){super('klog');this.version(1).stores({workers:'id',customers:'id',txs:'id,kind,partyId,at',locker:'id,at',alerts:'id,workerId',outbox:'++seq,synced'});
     this.version(2).stores({workers:'id',customers:'id',txs:'id,kind,partyId,at',locker:'id,at',alerts:'id,workerId',outbox:'++seq,synced'})
-      .upgrade(tx=>tx.table('locker').toCollection().modify((l:any)=>{if(l.kind==='opening'&&l.fineMg==null)l.fineMg=Math.round(l.deltaMg*0.916)}));}
+      .upgrade(tx=>tx.table('locker').toCollection().modify((l:any)=>{if(l.kind==='opening'&&l.fineMg==null)l.fineMg=Math.round(l.deltaMg*0.916)}));
+    this.version(3).stores({workers:'id',customers:'id',txs:'id,kind,partyId,at',locker:'id,at',alerts:'id,workerId',outbox:'++seq,synced',history:'id,at'});}
 }
 export const db=new DB();
 const enq=(entity:string,op:string,payload:any)=>db.outbox.add({opId:uuid(),entity,op,payload,at:Date.now(),synced:0});
 
 export async function addTx(p:{kind:string;partyId:string;grossMg:number;purity:number;rate?:number;sur?:number;special?:boolean;paid?:number;ref?:string;note?:string;at?:number}){
-  return db.transaction('rw',db.txs,db.alerts,db.outbox,async()=>{
-    const n=(await db.txs.count())+1001, rate=p.rate||0;
+  return db.transaction('rw',db.txs,db.alerts,db.outbox,db.history,db.workers,db.customers,async()=>{
+    const n=(await db.txs.toArray()).reduce((m,x)=>Math.max(m,x.billNo),1000)+1, rate=p.rate||0;
     const t:Tx={id:uuid(),billNo:n,kind:p.kind,partyId:p.partyId,grossMg:p.grossMg,purity:p.purity,fineMg:fine(p.grossMg,p.purity),rate,
-      labour:p.kind==='cust_out'?labour(p.grossMg,rate,p.special?p.sur||0:0):0,paid:p.paid||0,special:!!p.special,ref:p.ref||'',note:p.note||'',voided:false,at:p.at||Date.now()};
+      labour:p.kind==='cust_out'?labour(p.grossMg,rate,p.special?p.sur||0:0):0,paid:p.paid||0,special:!!p.special,ref:p.ref||'',note:p.note||'',voided:false,at:p.at||Date.now(),u:Date.now()};
     await db.txs.add(t);await enq('txs','create',t);
+    if(p.kind!=='wastage'){const nm=(await db.workers.get(p.partyId))?.name||(await db.customers.get(p.partyId))?.name||'';
+      await logH('Entry added',`${nm} · ${p.kind.replace('_',' ').toUpperCase()} ${g(p.grossMg)} @${p.purity}${p.special?' · SPECIAL':''} (#${n})`,'txs',t.id)}
     if(p.kind.startsWith('worker_'))await checkAlert(p.partyId);
     return t;
   });
 }
 export async function voidTx(id:string,reason=''){ // never delete: flag + outbox op
-  const t=await db.txs.get(id);if(!t)return;await db.txs.update(id,{voided:true,voidReason:reason,voidedAt:Date.now()});await enq('txs','void',{id,reason});
+  const t=await db.txs.get(id);if(!t)return;await db.txs.update(id,{voided:true,voidReason:reason,voidedAt:Date.now(),u:Date.now()} as any);await enq('txs','void',{id,reason});await logH('Entry voided',`#${t.billNo} ${g(t.grossMg)} — ${reason||'no reason given'}`,'txs',id);
   if(t.kind.startsWith('worker_'))await checkAlert(t.partyId);
 }
 async function checkAlert(workerId:string){
   const h=held(await db.txs.toArray(),workerId);if(!over(h.gross))return;
   const open=(await db.alerts.where('workerId').equals(workerId).toArray()).some(a=>!a.ackAt);if(open)return;
-  const a={id:uuid(),workerId,heldMg:h.gross,at:Date.now()};await db.alerts.add(a);await enq('alerts','create',a);
+  const a={id:uuid(),workerId,heldMg:h.gross,at:Date.now(),u:Date.now()};await db.alerts.add(a);await enq('alerts','create',a);
 }
-export async function ack(id:string,note:string){await db.alerts.update(id,{ackNote:note,ackAt:Date.now()});await enq('alerts','update',{id,note});}
+export async function ack(id:string,note:string){await db.alerts.update(id,{ackNote:note,ackAt:Date.now(),u:Date.now()} as any);await enq('alerts','update',{id,note});await logH('Alert acknowledged',note||'No note','alerts',id);}
 export async function audit(systemMg:number,actualMg:number){
-  const l={id:uuid(),kind:'audit',deltaMg:0,systemMg,actualMg,note:`Variance ${actualMg-systemMg}mg`,at:Date.now()};await db.locker.add(l);await enq('locker','create',l);
+  const l={id:uuid(),kind:'audit',deltaMg:0,systemMg,actualMg,note:`Variance ${actualMg-systemMg}mg`,at:Date.now(),u:Date.now()};await db.locker.add(l);await enq('locker','create',l);await logH('Locker audit',`System ${g(systemMg)} vs scale ${g(actualMg)} (variance ${g(actualMg-systemMg)})`,'locker',l.id);
 }
-export async function adjust(deltaMg:number,note:string,purity=999){const l={id:uuid(),kind:'adjust',deltaMg,fineMg:Math.round(deltaMg*purity/1000),note,at:Date.now()};await db.locker.add(l);await enq('locker','create',l);}
+export async function adjust(deltaMg:number,note:string,purity=999){const l={id:uuid(),kind:'adjust',deltaMg,fineMg:Math.round(deltaMg*purity/1000),note,at:Date.now(),u:Date.now()};await db.locker.add(l);await enq('locker','create',l);await logH('Locker adjustment',`${note} (${g(deltaMg)})`,'locker',l.id);}
 
-export async function clearAll(){await Promise.all([db.workers,db.customers,db.txs,db.locker,db.alerts,db.outbox].map(t=>t.clear()));}
-export async function seedIfEmpty(){if(await db.workers.count())return;await seed();}
+export async function clearAll(){await Promise.all([db.workers,db.customers,db.txs,db.locker,db.alerts,db.outbox,db.history].map(t=>t.clear()));try{localStorage.removeItem('klog-cursor')}catch{}}
 export async function seed(){
   await clearAll();let tk=0;const ago=(d:number)=>{const x=new Date();x.setDate(x.getDate()-d);const m=(tk++*47)%540;x.setHours(8+Math.floor(m/60),m%60,0,0);return Math.min(x.getTime(),Date.now())};
   const W=['Ahmed','Bilal','Karim'].map(name=>({id:uuid(),name}));await db.workers.bulkAdd(W);
@@ -57,14 +59,41 @@ export async function seed(){
   await addTx({kind:'cust_out',partyId:zahra,grossMg:85250,purity:875,rate:2500,special:true,sur:5000,note:'Stone setting',paid:100000,at:ago(0)});
   await addTx({kind:'cust_out',partyId:gulf,grossMg:200000,purity:750,rate:1000,at:ago(0)});
   await addTx({kind:'wastage',partyId:'shop',grossMg:0,purity:1000,note:'Refining recovery',at:ago(1)});
-  await db.txs.where('kind').equals('wastage').modify({fineMg:3200});
+  await db.txs.where('kind').equals('wastage').modify({fineMg:3200});await db.outbox.clear();await db.history.clear();
 }
-// ---- Supabase sync (optional: app works fully offline without env vars) ----
-const url=import.meta.env.VITE_SUPABASE_URL,key=import.meta.env.VITE_SUPABASE_ANON_KEY;
-export const sb=url&&key?createClient(url,key):null;
-export async function syncNow():Promise<'local'|'offline'|'synced'>{
-  if(!sb)return 'local';if(!navigator.onLine)return 'offline';
-  const rows=await db.outbox.where('synced').equals(0).toArray();if(!rows.length)return 'synced';
-  const {error}=await sb.from('sync_ops').upsert(rows.map(r=>({id:r.opId,entity:r.entity,op:r.op,payload:r.payload,created_at:new Date(r.at).toISOString()})),{onConflict:'id'});
-  if(error)throw error;await db.outbox.bulkPut(rows.map(r=>({...r,synced:1})));return 'synced';
-}
+// ---- device identity, history, people ----
+export const devName=()=>{try{return localStorage.getItem('klog-device')||''}catch{return ''}};
+export const setDevName=(n:string)=>{try{localStorage.setItem('klog-device',n)}catch{}};
+export const getKey=()=>{try{return localStorage.getItem('klog-key')||''}catch{return ''}};
+export const setKey=(k:string)=>{try{k?localStorage.setItem('klog-key',k):localStorage.removeItem('klog-key')}catch{}};
+export function platform(){const ua=navigator.userAgent,cap=(window as any).Capacitor;if(cap?.isNativePlatform?.())return 'Android app';
+  const os=/Android/.test(ua)?'Android':/iPhone|iPad/.test(ua)?'iOS':/Windows/.test(ua)?'Windows':/Mac/.test(ua)?'Mac':'Other';
+  const mobile=/Android|iPhone|iPad|Mobile/i.test(ua),app=matchMedia('(display-mode: standalone)').matches;
+  return `${os} ${mobile?'mobile':'desktop'} · ${app?'installed app':'browser'}`}
+export async function logH(action:string,summary:string,entity='',entityId=''){const at=Date.now();
+  const h={id:uuid(),at,u:at,device:devName(),platform:platform(),action,summary,entity,entityId};await db.history.add(h);await enq('history','create',h)}
+export async function addParty(kind:'worker'|'cust',name:string,rate=0){const id=uuid(),u=Date.now();
+  if(kind==='worker'){await db.workers.add({id,name,u} as any);await enq('workers','create',{id,name,u})}
+  else{await db.customers.add({id,name,rate,u} as any);await enq('customers','create',{id,name,rate,u})}
+  await logH(kind==='worker'?'Worker added':'Customer added',name+(kind==='cust'?` · rate ${(rate/1000).toFixed(3)}/g`:''),kind==='worker'?'workers':'customers',id)}
+export async function setRate(id:string,rate:number){const u=Date.now();await db.customers.update(id,{rate,u} as any);await enq('customers','update',{id,rate,u});
+  const c=await db.customers.get(id);await logH('Default rate changed',`${c?.name} → ${(rate/1000).toFixed(3)}/g`,'customers',id)}
+
+// ---- multi-device sync (Cloudflare Worker + Durable Object) ----
+const API=()=>(window as any).Capacitor?.isNativePlatform?.()?'https://klog.zainrj224.workers.dev':'';
+const tables=():Record<string,any>=>({workers:db.workers,customers:db.customers,txs:db.txs,locker:db.locker,alerts:db.alerts,history:db.history});
+let busy=false;
+export async function syncNow():Promise<'local'|'offline'|'synced'|'auth'|'noserver'>{
+  const key=getKey();if(!key)return 'local';if(!navigator.onLine)return 'offline';if(busy)return 'synced';busy=true;
+  try{const T=tables();const rows=await db.outbox.where('synced').equals(0).toArray();
+    const ids=new Map<string,{entity:string;id:string}>();rows.forEach(r=>{const id=r.payload?.id;if(T[r.entity]&&id)ids.set(r.entity+':'+id,{entity:r.entity,id})});
+    const records:any[]=[];for(const {entity,id} of ids.values()){const rec=await T[entity].get(id);if(rec)records.push({entity,id,data:rec,u:rec.u||rec.at||1})}
+    let since=Number(localStorage.getItem('klog-cursor'))||0,more=true,first=true;
+    while(more){const res=await fetch(API()+'/api/sync',{method:'POST',headers:{'content-type':'application/json','x-klog-key':key},body:JSON.stringify({since,records:first?records:[]})});first=false;
+      if(res.status===401)return 'auth';if(res.status===503||res.status===404)return 'noserver';if(!res.ok)throw new Error(String(res.status));
+      const r=await res.json();
+      await db.transaction('rw',[db.workers,db.customers,db.txs,db.locker,db.alerts,db.history],async()=>{
+        for(const x of r.records){const t=T[x.entity];if(!t)continue;const cur=await t.get(x.id);if(!cur||(cur.u||cur.at||0)<=x.u)await t.put({...x.data,u:x.u})}});
+      since=r.cursor;more=!!r.more;try{localStorage.setItem('klog-cursor',String(since))}catch{}}
+    if(rows.length)await db.outbox.bulkPut(rows.map(r=>({...r,synced:1})));return 'synced'}
+  finally{busy=false}}

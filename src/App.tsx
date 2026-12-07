@@ -1,5 +1,5 @@
 import {createContext,useCallback,useContext,useEffect,useState} from 'react';import {useLiveQuery} from 'dexie-react-hooks';
-import {db,addTx,voidTx,ack,audit,adjust,seed,clearAll,syncNow} from './db';
+import {db,addTx,voidTx,ack,audit,adjust,seed,clearAll,syncNow,addParty,setRate,getKey,setKey,devName,setDevName,platform} from './db';
 import {g,money,toMg,sign,fine,labour,held,over,alertText,LIMIT} from './lib';
 const SHOP:any={name:'KLOG Workshop',ar:'ورشة كلوج للذهب',phone:'',addr:'Hawally, Kuwait',cur:'KWD'};
 try{Object.assign(SHOP,JSON.parse(localStorage.getItem('klog-shop')||'{}'))}catch{}
@@ -26,31 +26,31 @@ const Field=({l,hint,children}:{l:string;hint?:string;children:any})=><label cla
 
 export default function App(){
   const [page,setPage]=useState<Page>('home');const [billId,setBillId]=useState('');const [dlg,setDlg]=useState<Dlg|null>(null);const [val,setVal]=useState('');
-  const [toast,setToast]=useState<{m:string;undo?:()=>void}|null>(null);const [shop,setShop]=useState({...SHOP});const [partyId,setPartyId]=useState('');const [txId,setTxId]=useState('');const [data,setData]=useState(false);const [fab,setFab]=useState(false);
+  const [toast,setToast]=useState<{m:string;undo?:()=>void}|null>(null);const [shop,setShop]=useState({...SHOP});const [partyId,setPartyId]=useState('');const [txId,setTxId]=useState('');const [pk,setPk]=useState(getKey());const [dn,setDn]=useState(devName());const [lt,setLt]=useState('locker');const [data,setData]=useState(false);const [fab,setFab]=useState(false);
   const [lang,setLang]=useState<string>(()=>{try{return localStorage.getItem('klog-lang')||'en'}catch{return 'en'}});LANG=lang;
   useEffect(()=>{document.documentElement.dir=lang==='ar'?'rtl':'ltr';document.documentElement.lang=lang;try{localStorage.setItem('klog-lang',lang)}catch{}},[lang]);
   const [theme,setTheme]=useState<string>(()=>{try{return localStorage.getItem('klog-theme')||'dark'}catch{return 'dark'}});
   useEffect(()=>{document.documentElement.dataset.theme=theme;try{localStorage.setItem('klog-theme',theme)}catch{}
     document.querySelector('meta[name=theme-color]')?.setAttribute('content',theme==='dark'?'#0F141A':'#F6F4EF')},[theme]);
   const queued=useLiveQuery(()=>db.outbox.where('synced').equals(0).count(),[])||0;const [st,setSt]=useState('Offline Ready');
-  const sync=useCallback(async()=>{try{setSt('Syncing...');const r=await syncNow();setSt(r==='synced'?'Synced ✓':r==='local'?'Offline Ready':`Offline (${queued} queued)`)}catch{setSt(`Offline (${queued} queued)`)}},[queued]);
-  useEffect(()=>{sync();window.addEventListener('online',sync);return()=>window.removeEventListener('online',sync)},[sync]);
+  const sync=useCallback(async()=>{try{setSt('Syncing...');const r=await syncNow();setSt(({synced:'Synced ✓',local:'Local only — not syncing',auth:'Wrong passcode',noserver:'Sync server not set up',offline:`Offline (${queued} queued)`} as any)[r])}catch{setSt(`Offline (${queued} queued)`)}},[queued]);
+  useEffect(()=>{sync();const iv=setInterval(sync,15000);window.addEventListener('online',sync);window.addEventListener('focus',sync);return()=>{clearInterval(iv);window.removeEventListener('online',sync);window.removeEventListener('focus',sync)}},[sync]);
   const ui={openTx:setTxId,openParty:(id:string)=>{setPartyId(id);setTxId('')},ask:(d:Dlg)=>{setVal('');setDlg(d)},toast:(m:string,undo?:()=>void)=>{setToast({m,undo});setTimeout(()=>setToast(null),undo?7000:2500)}};
   const title=tr(NAV.find(n=>n[0]===page)![1]);
   return <Ui.Provider value={ui}><div className="min-h-screen">
     <header className="sticky top-0 z-30 h-14 flex items-center gap-3 px-4 md:px-6" style={{background:'var(--bg)',borderBottom:'1px solid var(--bd)'}}>
       <div className="flex items-center gap-2"><div className="w-7 h-7 rounded-lg grid place-items-center font-bold text-sm" style={{background:'var(--gold)',color:'var(--ongold)'}}>K</div><b className="tracking-wide">KLOG</b></div>
       <span className="mut hidden sm:inline">/ {title}</span><div className="flex-1"/>
-      <span className={`pill ${st.startsWith('Synced')?'ok':st.startsWith('Offline (')?'gold':''}`}><span style={{width:7,height:7,borderRadius:9,background:'currentColor'}}/>{st}</span>
+      <span className={`pill ${st.startsWith('Synced')?'ok':/^(Wrong|Sync server)/.test(st)?'bad':st.startsWith('Offline (')?'gold':''}`}><span style={{width:7,height:7,borderRadius:9,background:'currentColor'}}/>{st}</span>
       <button className="btn2 !px-0 w-11 font-bold" aria-label="Language" onClick={()=>setLang(lang==='ar'?'en':'ar')}>{lang==='ar'?'EN':'ع'}</button>
       <button className="btn2 !px-0 w-11" aria-label="Theme" onClick={()=>setTheme(theme==='dark'?'light':'dark')}><Ic n={theme==='dark'?'sun':'moon'} s={20}/></button>
       <button className="btn2 !px-0 w-11" aria-label={tr("Data & Sync")} onClick={()=>setData(true)}><Ic n="gear" s={20}/></button></header>
     <aside className="hidden md:flex flex-col gap-1 fixed start-0 top-14 bottom-0 w-56 p-3" style={{borderInlineEnd:'1px solid var(--bd)'}}>
       {NAV.map(([k,l,i])=><button key={k} className={`nav ${page===k?'on':''}`} onClick={()=>{setPartyId('');setPage(k)}}><Ic n={i}/>{tr(l)}</button>)}</aside>
     <main className="md:ps-56 pb-28 md:pb-10"><div className="max-w-7xl mx-auto px-4 md:px-8 py-6">
-      {partyId?<Party id={partyId} onBack={()=>setPartyId('')}/>:<>{page==='home'&&<Home go={setPage}/>}{page==='workers'&&<Entry mode="worker"/>}
+      {partyId?<Party id={partyId} onBack={()=>setPartyId('')}/>:<>{page==='home'&&<Home go={setPage} hist={()=>{setLt('history');setPage('ledger')}}/>}{page==='workers'&&<Entry mode="worker"/>}
       {page==='customers'&&<Entry mode="cust" onSaved={id=>{setBillId(id);setPage('bill')}}/>}
-      {page==='bill'&&<Bill id={billId} setId={setBillId}/>}{page==='ledger'&&<Ledger/>}</>}</div></main>
+      {page==='bill'&&<Bill id={billId} setId={setBillId}/>}{page==='ledger'&&<Ledger tab={lt} setTab={setLt}/>}</>}</div></main>
     <nav className="md:hidden fixed bottom-0 inset-x-0 z-30 grid grid-cols-5" style={{background:'var(--card)',borderTop:'1px solid var(--bd)',paddingBottom:'env(safe-area-inset-bottom)'}}>
       {NAV.map(([k,l,i])=><button key={k} onClick={()=>{setPartyId('');setPage(k)}} className="flex flex-col items-center justify-center gap-0.5 min-h-[60px] text-[11px] font-semibold" style={{color:page===k?'var(--gold2)':'var(--mut)',background:'none',border:0}}><Ic n={i} s={22}/>{tr(k==='ledger'?'Locker':l)}</button>)}</nav>
     <div className="md:hidden fixed end-4 bottom-20 z-40 flex flex-col items-end gap-2">
@@ -62,6 +62,11 @@ export default function App(){
       {dlg.input!==undefined&&<textarea className="inp mb-3" rows={3} placeholder={dlg.input} value={val} onChange={e=>setVal(e.target.value)}/>}
       <div className="flex gap-2 justify-end"><button className="btn2" onClick={()=>setDlg(null)}>Cancel</button><button className="btn" onClick={()=>{dlg.onOk(val);setDlg(null)}}>{dlg.ok||'Confirm'}</button></div></Modal>}
     {data&&<Modal onClose={()=>setData(false)}><h3 className="text-lg font-semibold mb-3">Data &amp; Sync</h3>
+      <div className="card !p-4 mb-3 space-y-3"><div className="lbl">Multi-device sync &amp; this device</div>
+        <input className="inp" type="password" placeholder="Workshop passcode (same on every device)" value={pk} onChange={e=>setPk(e.target.value)}/>
+        <input className="inp" placeholder="This device name, e.g. Ali – phone" value={dn} onChange={e=>setDn(e.target.value)}/>
+        <button className="btn w-full" onClick={()=>{setKey(pk.trim());setDevName(dn.trim());ui.toast(pk.trim()?'Sync enabled':'Sync turned off');sync()}}>Save &amp; sync</button>
+        <div className="mut text-xs">Detected: {platform()}</div></div>
       <div className="card !p-4 mb-3 space-y-3"><div className="lbl">Shop details (printed on bills)</div>
         <input className="inp" placeholder="Workshop name" value={shop.name} onChange={e=>setShop({...shop,name:e.target.value})}/><input className="inp" placeholder="Phone" value={shop.phone} onChange={e=>setShop({...shop,phone:e.target.value})}/>
         <input className="inp" placeholder="Address" value={shop.addr} onChange={e=>setShop({...shop,addr:e.target.value})}/><input className="inp" placeholder="Currency (KWD / PKR / USD)" value={shop.cur} onChange={e=>setShop({...shop,cur:e.target.value})}/>
@@ -69,7 +74,7 @@ export default function App(){
       <div className="card !p-4 mb-3"><div className="lbl">Status</div><div className="num mt-1">{st}</div><div className="mut text-sm">{queued} change(s) waiting to sync</div>
         <button className="btn2 mt-3" onClick={sync}>{tr("Sync now")}</button></div>
       <div className="card !p-4"><div className="lbl mb-2">Local data</div><div className="flex flex-wrap gap-2">
-        <button className="btn2" onClick={()=>ui.ask({title:'Reload sample data?',msg:'This replaces all local entries with demo data.',ok:'Reload',onOk:()=>{seed();setData(false)}})}>Reload sample data</button>
+        {!getKey()&&<button className="btn2" onClick={()=>ui.ask({title:'Reload sample data?',msg:'This replaces all local entries with demo data.',ok:'Reload',onOk:()=>{seed();setData(false)}})}>Reload sample data</button>}
         <button className="btn3 !border" style={{border:'1px solid var(--bad)'}} onClick={()=>ui.ask({title:'Erase all local data?',msg:'Customers, workers and every entry on this device will be removed.',ok:'Erase',onOk:()=>{clearAll();setData(false)}})}>Clear data</button></div></div>
       <div className="flex justify-end mt-3"><button className="btn2" onClick={()=>setData(false)}>Close</button></div></Modal>}
   </div></Ui.Provider>}
@@ -81,13 +86,18 @@ function Modal({children,onClose}:{children:any;onClose:()=>void}){
 function Kpi({label,children,foot}:{label:string;children:any;foot?:any}){return <div className="card"><div className="lbl">{label}</div><div className="mt-2">{children}</div>{foot&&<div className="mt-3 pt-3 hr text-sm mut">{foot}</div>}</div>}
 const Big=({v,sub}:{v:string;sub?:string})=><><div className="num text-3xl font-semibold">{v}</div>{sub&&<div className="num mut text-sm mt-0.5">{sub}</div>}</>;
 
-function Home({go}:{go:(p:Page)=>void}){
-  const {ask,toast,openParty}=useContext(Ui);const {txs,workers,lock,alerts}=useAll();const [rng,setRng]=useState(0);
+function Home({go,hist}:{go:(p:Page)=>void;hist:()=>void}){
+  const {ask,toast,openParty}=useContext(Ui);const {txs,workers,custs,lock,alerts}=useAll();const [rng,setRng]=useState(0);const lastH=(useLiveQuery(()=>db.history.orderBy('at').reverse().limit(1).toArray(),[])||[])[0];
   const live=txs.filter(t=>!t.voided),L=lockerOf(txs,lock),sum=(k:string)=>live.filter(t=>t.kind===k).reduce((s,t)=>s+t.grossMg,0);
   const now=new Date(),from=[new Date(now.getFullYear(),now.getMonth(),now.getDate()),new Date(now.getTime()-((now.getDay()+6)%7)*864e5),new Date(now.getFullYear(),now.getMonth(),1)][rng];
   from.setHours(0,0,0,0);const inR=live.filter(t=>t.at>=from.getTime());
   const sp=live.filter(t=>t.kind==='cust_out'&&t.special);const flagged=workers.filter(w=>over(held(txs,w.id).gross));const open=alerts.filter(a=>!a.ackAt);
   return <div className="space-y-6">
+    {workers.length===0&&custs.length===0&&<div className="card space-y-3"><div className="font-semibold">Welcome to KLOG</div><div className="mut">Start by adding your workers and customers, then record gold movements.</div>
+      <div className="flex flex-wrap gap-2"><button className="btn" onClick={()=>go('workers')}>Add workers</button><button className="btn" onClick={()=>go('customers')}>Add customers</button>
+      {!getKey()&&<button className="btn2" onClick={()=>ask({title:'Load sample data?',msg:'Demo workers, customers and entries for testing only. Not for a live workshop.',ok:'Load sample',onOk:()=>{seed()}})}>Load sample data</button>}</div></div>}
+    {lastH&&<button className="card w-full text-start" style={{cursor:'pointer'}} onClick={hist}><div className="lbl">Last change</div><div className="mt-1">{lastH.summary}</div>
+      <div className="mut text-sm">{lastH.action} · {lastH.device||'Unnamed device'} · {lastH.platform} · {new Date(lastH.at).toLocaleString()}</div></button>}
     {open.map(a=>{const w=workers.find(w=>w.id===a.workerId),h=held(txs,a.workerId).gross;return <div key={a.id} className="alert">
       <div className="flex items-center gap-2 font-semibold"><Ic n="warn" s={20}/>{w?.name} · &gt; 500g Worker Alert</div>
       <div className="grid grid-cols-3 gap-3 my-3 num"><div><div className="text-xs opacity-80">HELD</div>{g(h)}</div><div><div className="text-xs opacity-80">LIMIT</div>{g(LIMIT)}</div><div><div className="text-xs opacity-80">OVER</div>+{g(Math.abs(h)-LIMIT)}</div></div>
@@ -123,7 +133,7 @@ function TxRow({t,name,onVoid,run,hideParty}:{t:any;name:string;onVoid?:()=>void
 
 function Entry({mode,onSaved}:{mode:'worker'|'cust';onSaved?:(id:string)=>void}){
   const worker=mode==='worker';const {ask,toast,openParty}=useContext(Ui);const {txs,workers,custs}=useAll();const parties:any[]=worker?workers:custs;
-  const [p,setP]=useState('');const [out,setOut]=useState(true);const [w,setW]=useState('');const [pur,setPur]=useState(0);const [cp,setCp]=useState('');
+  const [adding,setAdding]=useState(false);const [p,setP]=useState('');const [out,setOut]=useState(true);const [w,setW]=useState('');const [pur,setPur]=useState(0);const [cp,setCp]=useState('');
   const [sp,setSp]=useState(false);const [rate,setRate]=useState('');const [sur,setSur]=useState('');const [paid,setPaid]=useState('');const [ref,setRef]=useState('');const [note,setNote]=useState('');
   const mg=toMg(w),party=parties.find(x=>x.id===p),r=rate?toMg(rate):party?.rate||0,pu=cp?Math.round(parseFloat(cp)*10):pur;
   const lab=!worker&&out?labour(mg,r,sp?toMg(sur):0):0;const kind=worker?(out?'worker_out':'worker_in'):(out?'cust_out':'cust_in');
@@ -139,6 +149,7 @@ function Entry({mode,onSaved}:{mode:'worker'|'cust';onSaved?:(id:string)=>void})
     <div className="card space-y-5"><div className="text-lg font-semibold">{worker?(LANG==='ar'?'حركة ذهب العامل':'Worker gold movement'):(LANG==='ar'?'إدخال عمل العميل':'Customer work entry')}</div>
       <Field l={worker?'Worker':'Customer'}><select className="inp" value={p} onChange={e=>setP(e.target.value)}><option value="">Select…</option>
         {parties.map((x:any)=><option key={x.id} value={x.id}>{x.name}{worker?` — ${g(held(txs,x.id).gross)} held${over(held(txs,x.id).gross)?' ⚠':''}`:` — ${money(x.rate)}/g`}</option>)}</select></Field>
+      <button type="button" className="btn2 w-full" onClick={()=>setAdding(true)}>+ Add {worker?'worker':'customer'}</button>{adding&&<AddParty worker={worker} onClose={()=>setAdding(false)}/>}
       {worker&&p&&<div className="flex gap-2 items-center"><span className="mut text-sm">Currently held</span><span className="num">{g(hp)}</span>{over(hp)&&<span className="pill bad">&gt; 500g ALERT</span>}</div>}
       <div className="seg"><button className={`${out?'on out':''}`} onClick={()=>setOut(true)}>{tr(worker?'Give / Out':'Work Out')}</button><button className={`${!out?'on inn':''}`} onClick={()=>setOut(false)}>{tr(worker?'Take / In':'Gold In')}</button></div>
       <Field l={tr("Gross weight (g)")}><input className="inp num text-2xl" inputMode="decimal" placeholder="0.000" value={w} onChange={e=>setW(e.target.value)}/></Field>
@@ -147,7 +158,7 @@ function Entry({mode,onSaved}:{mode:'worker'|'cust';onSaved?:(id:string)=>void})
       {!worker&&out&&<><div className="flex items-center justify-between rounded-xl p-3" style={{background:sp?'var(--goldtint)':'var(--inset)'}}>
         <div><div className="font-semibold">{tr(sp?'Special Work':'Standard Work')}</div><div className="mut text-xs">Tag as special job with optional surcharge</div></div><Switch on={sp} set={setSp}/></div>
         <Field l={tr("Labour rate / g")} hint={`Customer default ${money(party?.rate||0)} — type to override`}><input className="inp num" inputMode="decimal" placeholder={money(party?.rate||0)} value={rate} onChange={e=>setRate(e.target.value)}/></Field>
-        {rate&&p&&<button className="btn2 w-full" type="button" onClick={()=>{db.customers.update(p,{rate:toMg(rate)});setRate('');toast('Default rate updated')}}>Save as customer default</button>}
+        {rate&&p&&<button className="btn2 w-full" type="button" onClick={()=>{setRate(p,toMg(rate));setRate('');toast('Default rate updated')}}>Save as customer default</button>}
         {sp&&<Field l="Special surcharge"><input className="inp num" inputMode="decimal" placeholder="0.000" value={sur} onChange={e=>setSur(e.target.value)}/></Field>}
         <Field l={tr("Payment received")}><input className="inp num" inputMode="decimal" placeholder="0.000" value={paid} onChange={e=>setPaid(e.target.value)}/></Field>
         <div className="rounded-xl p-3 flex justify-between items-center" style={{background:'var(--goldtint)'}}><span className="mut">{tr("Labour auto-posted")}</span><span className="num text-xl gold">{money(lab)} {SHOP.cur}</span></div></>}
@@ -187,10 +198,9 @@ function Bill({id,setId}:{id:string;setId:(s:string)=>void}){
     <button className="btn2" onClick={share}>{tr("Share to WhatsApp")}</button><button className="btn" onClick={()=>window.print()}>{tr("Print / PDF")}</button></div>
     <div className="print-area space-y-4">{view!=='customer'&&copy(true)}{view==='both'&&<div className="text-center text-xs mut py-1" style={{borderTop:'2px dashed var(--bd)'}}>✂ cut here</div>}{view!=='merchant'&&copy(false)}</div></div>}
 
-function Ledger(){
-  const [tab,setTab]=useState<'locker'|'stmt'>('locker');
-  return <div className="space-y-5"><div className="seg max-w-sm"><button className={tab==='locker'?'on':''} onClick={()=>setTab('locker')}>{tr("Locker Vault")}</button><button className={tab==='stmt'?'on':''} onClick={()=>setTab('stmt')}>{tr("Monthly Statement")}</button></div>
-    {tab==='locker'?<Locker/>:<Stmt/>}</div>}
+function Ledger({tab,setTab}:{tab:string;setTab:(t:string)=>void}){
+  return <div className="space-y-5"><div className="seg max-w-lg"><button className={tab==='locker'?'on':''} onClick={()=>setTab('locker')}>{tr("Locker Vault")}</button><button className={tab==='stmt'?'on':''} onClick={()=>setTab('stmt')}>{tr("Monthly Statement")}</button><button className={tab==='history'?'on':''} onClick={()=>setTab('history')}>History</button></div>
+    {tab==='locker'?<Locker/>:tab==='stmt'?<Stmt/>:<History/>}</div>}
 
 function Locker(){
   const {toast}=useContext(Ui);const {txs,lock,workers,custs}=useAll();const L=lockerOf(txs,lock);const [a,setA]=useState('');const [adj,setAdj]=useState('');const [reason,setReason]=useState('');const [ap,setAp]=useState(999);
@@ -287,3 +297,18 @@ function Party({id,onBack}:{id:string;onBack:()=>void}){
       {days.map(([d,rows])=>{const lv=rows.filter(t=>!t.voided);const o=lv.filter(t=>t.kind.endsWith('_out')).reduce((s,t)=>s+t.grossMg,0),i=lv.filter(t=>t.kind.endsWith('_in')).reduce((s,t)=>s+t.grossMg,0);
         return <div key={d} className="mb-2"><div className="flex justify-between items-baseline pt-3 pb-1"><b>{d}</b><span className="num mut text-xs">Out {g(o)} · In {g(i)}</span></div>
           {rows.map(t=><TxRow key={t.id} t={t} name={name} hideParty run={run[t.id]!==undefined?g(run[t.id]):undefined}/>)}</div>})}</div></div></div>}
+
+function History(){
+  const {openTx}=useContext(Ui);const rows=useLiveQuery(()=>db.history.orderBy('at').reverse().limit(300).toArray(),[])||[];
+  return <div className="card"><div className="lbl mb-1">Change history · newest first</div>{rows.length===0&&<div className="mut">No changes recorded yet.</div>}
+    {rows.map((h:any)=><div key={h.id} className={`py-3 hr ${h.entity==='txs'?'cursor-pointer':''}`} onClick={()=>h.entity==='txs'&&openTx(h.entityId)}>
+      <div className="flex items-center gap-2 flex-wrap"><span className="pill gold">{h.action}</span><span className="pill">{h.device||'Unnamed device'}</span><span className="pill">{h.platform}</span><span className="mut text-xs ml-auto">{new Date(h.at).toLocaleString()}</span></div>
+      <div className="mt-1">{h.summary}</div></div>)}</div>}
+
+function AddParty({worker,onClose}:{worker:boolean;onClose:()=>void}){
+  const {toast}=useContext(Ui);const [n,setN]=useState('');const [r,setR]=useState('');
+  return <Modal onClose={onClose}><h3 className="text-lg font-semibold mb-3">Add {worker?'worker':'customer'}</h3>
+    <div className="space-y-3"><Field l="Name"><input className="inp" autoFocus value={n} onChange={e=>setN(e.target.value)}/></Field>
+      {!worker&&<Field l="Default labour rate / g" hint="e.g. 1.500"><input className="inp num" inputMode="decimal" value={r} onChange={e=>setR(e.target.value)}/></Field>}</div>
+    <div className="flex gap-2 justify-end mt-4"><button className="btn2" onClick={onClose}>Cancel</button>
+      <button className="btn" disabled={!n.trim()} onClick={async()=>{await addParty(worker?'worker':'cust',n.trim(),toMg(r));toast('Added '+n.trim());onClose()}}>Add</button></div></Modal>}

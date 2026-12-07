@@ -1,8 +1,14 @@
 {
   "name": "klog",
+  "main": "src/worker.ts",
   "compatibility_date": "2026-12-01",
+  "keep_vars": true,
   "assets": {
     "directory": "./dist",
-    "not_found_handling": "single-page-application"
-  }
+    "binding": "ASSETS",
+    "not_found_handling": "single-page-application",
+    "run_worker_first": ["/api/*"]
+  },
+  "durable_objects": { "bindings": [{ "name": "KLOG", "class_name": "KlogDB" }] },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["KlogDB"] }]
 }
