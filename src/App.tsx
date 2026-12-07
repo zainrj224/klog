@@ -1,5 +1,5 @@
-import {createContext,useCallback,useContext,useEffect,useState} from 'react';import {useLiveQuery} from 'dexie-react-hooks';
-import {db,addTx,voidTx,ack,audit,adjust,seed,clearAll,syncNow,addParty,setRate,getKey,setKey,devName,setDevName,platform} from './db';
+import {createContext,useCallback,useContext,useEffect,useRef,useState} from 'react';import {useLiveQuery} from 'dexie-react-hooks';
+import {db,addTx,voidTx,ack,audit,adjust,seed,clearAll,syncNow,startLive,addParty,setRate,getKey,setKey,devName,setDevName,platform} from './db';
 import {g,money,toMg,sign,fine,labour,held,over,alertText,LIMIT} from './lib';
 const SHOP:any={name:'KLOG Workshop',ar:'ورشة كلوج للذهب',phone:'',addr:'Hawally, Kuwait',cur:'KWD'};
 try{Object.assign(SHOP,JSON.parse(localStorage.getItem('klog-shop')||'{}'))}catch{}
@@ -18,7 +18,7 @@ const Ui=createContext<{ask:(d:Dlg)=>void;toast:(m:string,undo?:()=>void)=>void;
 const P:Record<string,string>={home:'M3 11l9-8 9 8M5 10v10h14V10',workers:'M17 21v-2a4 4 0 0 0-4-4H7a4 4 0 0 0-4 4v2M10 11a4 4 0 1 0 0-8 4 4 0 0 0 0 8M21 21v-2a4 4 0 0 0-3-3.9',
   customers:'M3 7h18v13H3zM8 7V4h8v3',bill:'M6 2h12v20l-3-2-3 2-3-2-3 2zM9 8h6M9 12h6',ledger:'M3 4h18v16H3zM12 9a3 3 0 1 0 0 6 3 3 0 0 0 0-6',
   gear:'M12 9a3 3 0 1 0 0 6 3 3 0 0 0 0-6M12 2v3M12 19v3M2 12h3M19 12h3',sun:'M12 7a5 5 0 1 0 0 10 5 5 0 0 0 0-10M12 1v2M12 21v2M1 12h2M21 12h2',
-  moon:'M21 13A9 9 0 1 1 11 3a7 7 0 0 0 10 10z',plus:'M12 5v14M5 12h14',warn:'M12 3l10 18H2zM12 10v5M12 18v.5'};
+  moon:'M21 13A9 9 0 1 1 11 3a7 7 0 0 0 10 10z',plus:'M12 5v14M5 12h14',warn:'M12 3l10 18H2zM12 10v5M12 18v.5',cloud:'M18 10a6 6 0 0 0-11.5-1.5A4.5 4.5 0 0 0 7 18h11a4 4 0 0 0 0-8z',cloudok:'M18 10a6 6 0 0 0-11.5-1.5A4.5 4.5 0 0 0 7 18h11a4 4 0 0 0 0-8zM9.5 13.5l2 2 3.5-3.5',cloudoff:'M18 10a6 6 0 0 0-11.5-1.5A4.5 4.5 0 0 0 7 18h11a4 4 0 0 0 0-8zM3 3l18 18'};
 const Ic=({n,s=22}:{n:string;s?:number})=><svg width={s} height={s} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round"><path d={P[n]}/></svg>;
 const NAV:[Page,string,string][]=[['home','Home','home'],['workers','Workers','workers'],['customers','Customers','customers'],['bill','Bill','bill'],['ledger','Locker & Stmt','ledger']];
 const Switch=({on,set}:{on:boolean;set:(b:boolean)=>void})=><button type="button" role="switch" aria-checked={on} className={`sw ${on?'on':''}`} onClick={()=>set(!on)}/>;
@@ -26,25 +26,34 @@ const Field=({l,hint,children}:{l:string;hint?:string;children:any})=><label cla
 
 export default function App(){
   const [page,setPage]=useState<Page>('home');const [billId,setBillId]=useState('');const [dlg,setDlg]=useState<Dlg|null>(null);const [val,setVal]=useState('');
-  const [toast,setToast]=useState<{m:string;undo?:()=>void}|null>(null);const [shop,setShop]=useState({...SHOP});const [partyId,setPartyId]=useState('');const [txId,setTxId]=useState('');const [pk,setPk]=useState(getKey());const [dn,setDn]=useState(devName());const [lt,setLt]=useState('locker');const [data,setData]=useState(false);const [fab,setFab]=useState(false);
+  const [toast,setToast]=useState<{m:string;undo?:()=>void}|null>(null);const [shop,setShop]=useState({...SHOP});const [partyId,setPartyId]=useState('');const [txId,setTxId]=useState('');const [pk,setPk]=useState(getKey());const [dn,setDn]=useState(devName());const [lt,setLt]=useState('locker');const [live,setLive]=useState(false);const [online,setOnline]=useState(navigator.onLine);const [kv,setKv]=useState(0);const [data,setData]=useState(false);const [fab,setFab]=useState(false);
   const [lang,setLang]=useState<string>(()=>{try{return localStorage.getItem('klog-lang')||'en'}catch{return 'en'}});LANG=lang;
   useEffect(()=>{document.documentElement.dir=lang==='ar'?'rtl':'ltr';document.documentElement.lang=lang;try{localStorage.setItem('klog-lang',lang)}catch{}},[lang]);
   const [theme,setTheme]=useState<string>(()=>{try{return localStorage.getItem('klog-theme')||'dark'}catch{return 'dark'}});
   useEffect(()=>{document.documentElement.dataset.theme=theme;try{localStorage.setItem('klog-theme',theme)}catch{}
     document.querySelector('meta[name=theme-color]')?.setAttribute('content',theme==='dark'?'#0F141A':'#F6F4EF')},[theme]);
-  const queued=useLiveQuery(()=>db.outbox.where('synced').equals(0).count(),[])||0;const [st,setSt]=useState('Offline Ready');
+  const queued=useLiveQuery(()=>db.outbox.where('synced').equals(0).count(),[])||0;const [st,setSt]=useState(getKey()?'Syncing...':'Local only — not syncing');
   const sync=useCallback(async()=>{try{setSt('Syncing...');const r=await syncNow();setSt(({synced:'Synced ✓',local:'Local only — not syncing',auth:'Wrong passcode',noserver:'Sync server not set up',offline:`Offline (${queued} queued)`} as any)[r])}catch{setSt(`Offline (${queued} queued)`)}},[queued]);
-  useEffect(()=>{sync();const iv=setInterval(sync,15000);window.addEventListener('online',sync);window.addEventListener('focus',sync);return()=>{clearInterval(iv);window.removeEventListener('online',sync);window.removeEventListener('focus',sync)}},[sync]);
+  const syncRef=useRef(sync);syncRef.current=sync;
+  useEffect(()=>{syncRef.current()},[queued]);
+  useEffect(()=>{const go=()=>{syncRef.current()};const iv=setInterval(go,10000);const on=()=>{setOnline(true);go()},off=()=>{setOnline(false);setLive(false)};
+    window.addEventListener('online',on);window.addEventListener('offline',off);window.addEventListener('focus',go);document.addEventListener('visibilitychange',go);
+    return()=>{clearInterval(iv);window.removeEventListener('online',on);window.removeEventListener('offline',off);window.removeEventListener('focus',go);document.removeEventListener('visibilitychange',go)}},[]);
+  useEffect(()=>startLive(()=>{syncRef.current()},setLive),[kv]);
   const ui={openTx:setTxId,openParty:(id:string)=>{setPartyId(id);setTxId('')},ask:(d:Dlg)=>{setVal('');setDlg(d)},toast:(m:string,undo?:()=>void)=>{setToast({m,undo});setTimeout(()=>setToast(null),undo?7000:2500)}};
   const title=tr(NAV.find(n=>n[0]===page)![1]);
+  const skind=!getKey()?'local':!online?'bad':st==='Syncing...'?'syncing':(st==='Synced ✓'&&queued===0)?'ok':'bad';
+  const slabel=skind==='local'?'Local only':skind==='syncing'?'Syncing…':skind==='ok'?(live?'Live':'Synced'):(!online?'Offline':st.startsWith('Offline (')?'Not synced':st);
   return <Ui.Provider value={ui}><div className="min-h-screen">
     <header className="sticky top-0 z-30 h-14 flex items-center gap-3 px-4 md:px-6" style={{background:'var(--bg)',borderBottom:'1px solid var(--bd)'}}>
       <div className="flex items-center gap-2"><div className="w-7 h-7 rounded-lg grid place-items-center font-bold text-sm" style={{background:'var(--gold)',color:'var(--ongold)'}}>K</div><b className="tracking-wide">KLOG</b></div>
       <span className="mut hidden sm:inline">/ {title}</span><div className="flex-1"/>
-      <span className={`pill ${st.startsWith('Synced')?'ok':/^(Wrong|Sync server)/.test(st)?'bad':st.startsWith('Offline (')?'gold':''}`}><span style={{width:7,height:7,borderRadius:9,background:'currentColor'}}/>{st}</span>
+      
       <button className="btn2 !px-0 w-11 font-bold" aria-label="Language" onClick={()=>setLang(lang==='ar'?'en':'ar')}>{lang==='ar'?'EN':'ع'}</button>
       <button className="btn2 !px-0 w-11" aria-label="Theme" onClick={()=>setTheme(theme==='dark'?'light':'dark')}><Ic n={theme==='dark'?'sun':'moon'} s={20}/></button>
-      <button className="btn2 !px-0 w-11" aria-label={tr("Data & Sync")} onClick={()=>setData(true)}><Ic n="gear" s={20}/></button></header>
+      <button className="btn2 !px-0 w-11" aria-label={tr("Data & Sync")} onClick={()=>setData(true)}><Ic n="gear" s={20}/></button>
+      <button className={`pill ${skind==='ok'?'ok':skind==='bad'?'bad':skind==='syncing'?'gold':''} !min-h-[44px] !px-3`} onClick={()=>setData(true)} aria-label="Sync status">
+        <span className={skind==='syncing'?'spin':''}><Ic n={skind==='ok'?'cloudok':skind==='bad'?'cloudoff':'cloud'} s={20}/></span>{queued>0&&skind!=='local'&&<b className="num">{queued}</b>}<span className="hidden sm:inline">{slabel}</span></button></header>
     <aside className="hidden md:flex flex-col gap-1 fixed start-0 top-14 bottom-0 w-56 p-3" style={{borderInlineEnd:'1px solid var(--bd)'}}>
       {NAV.map(([k,l,i])=><button key={k} className={`nav ${page===k?'on':''}`} onClick={()=>{setPartyId('');setPage(k)}}><Ic n={i}/>{tr(l)}</button>)}</aside>
     <main className="md:ps-56 pb-28 md:pb-10"><div className="max-w-7xl mx-auto px-4 md:px-8 py-6">
@@ -65,13 +74,13 @@ export default function App(){
       <div className="card !p-4 mb-3 space-y-3"><div className="lbl">Multi-device sync &amp; this device</div>
         <input className="inp" type="password" placeholder="Workshop passcode (same on every device)" value={pk} onChange={e=>setPk(e.target.value)}/>
         <input className="inp" placeholder="This device name, e.g. Ali – phone" value={dn} onChange={e=>setDn(e.target.value)}/>
-        <button className="btn w-full" onClick={()=>{setKey(pk.trim());setDevName(dn.trim());ui.toast(pk.trim()?'Sync enabled':'Sync turned off');sync()}}>Save &amp; sync</button>
+        <button className="btn w-full" onClick={()=>{setKey(pk.trim());setDevName(dn.trim());ui.toast(pk.trim()?'Sync enabled':'Sync turned off');setKv(v=>v+1);sync()}}>Save &amp; sync</button>
         <div className="mut text-xs">Detected: {platform()}</div></div>
       <div className="card !p-4 mb-3 space-y-3"><div className="lbl">Shop details (printed on bills)</div>
         <input className="inp" placeholder="Workshop name" value={shop.name} onChange={e=>setShop({...shop,name:e.target.value})}/><input className="inp" placeholder="Phone" value={shop.phone} onChange={e=>setShop({...shop,phone:e.target.value})}/>
         <input className="inp" placeholder="Address" value={shop.addr} onChange={e=>setShop({...shop,addr:e.target.value})}/><input className="inp" placeholder="Currency (KWD / PKR / USD)" value={shop.cur} onChange={e=>setShop({...shop,cur:e.target.value})}/>
         <button className="btn w-full" onClick={()=>{Object.assign(SHOP,shop);try{localStorage.setItem('klog-shop',JSON.stringify(shop))}catch{}ui.toast('Shop details saved')}}>{tr("Save shop details")}</button></div>
-      <div className="card !p-4 mb-3"><div className="lbl">Status</div><div className="num mt-1">{st}</div><div className="mut text-sm">{queued} change(s) waiting to sync</div>
+      <div className="card !p-4 mb-3"><div className="lbl">Status</div><div className="num mt-1">{st}</div><div className="mut text-sm">Live link: {live?'connected':'not connected'} · device {online?'online':'offline'}</div><div className="mut text-sm">{queued} change(s) waiting to sync</div>
         <button className="btn2 mt-3" onClick={sync}>{tr("Sync now")}</button></div>
       <div className="card !p-4"><div className="lbl mb-2">Local data</div><div className="flex flex-wrap gap-2">
         {!getKey()&&<button className="btn2" onClick={()=>ui.ask({title:'Reload sample data?',msg:'This replaces all local entries with demo data.',ok:'Reload',onOk:()=>{seed();setData(false)}})}>Reload sample data</button>}

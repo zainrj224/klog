@@ -82,18 +82,32 @@ export async function setRate(id:string,rate:number){const u=Date.now();await db
 // ---- multi-device sync (Cloudflare Worker + Durable Object) ----
 const API=()=>(window as any).Capacitor?.isNativePlatform?.()?'https://klog.zainrj224.workers.dev':'';
 const tables=():Record<string,any>=>({workers:db.workers,customers:db.customers,txs:db.txs,locker:db.locker,alerts:db.alerts,history:db.history});
-let busy=false;
-export async function syncNow():Promise<'local'|'offline'|'synced'|'auth'|'noserver'>{
-  const key=getKey();if(!key)return 'local';if(!navigator.onLine)return 'offline';if(busy)return 'synced';busy=true;
+type R='local'|'offline'|'synced'|'auth'|'noserver';
+let busy=false,again=false,last:R='local';
+// Never drops a request: if a write happens mid-sync, it runs again straight after.
+export async function syncNow():Promise<R>{if(busy){again=true;return last}busy=true;try{do{again=false;last=await syncOnce()}while(again);return last}finally{busy=false}}
+async function syncOnce():Promise<R>{
+  const key=getKey();if(!key)return 'local';if(!navigator.onLine)return 'offline';
   try{const T=tables();const rows=await db.outbox.where('synced').equals(0).toArray();
     const ids=new Map<string,{entity:string;id:string}>();rows.forEach(r=>{const id=r.payload?.id;if(T[r.entity]&&id)ids.set(r.entity+':'+id,{entity:r.entity,id})});
     const records:any[]=[];for(const {entity,id} of ids.values()){const rec=await T[entity].get(id);if(rec)records.push({entity,id,data:rec,u:rec.u||rec.at||1})}
     let since=Number(localStorage.getItem('klog-cursor'))||0,more=true,first=true;
     while(more){const res=await fetch(API()+'/api/sync',{method:'POST',headers:{'content-type':'application/json','x-klog-key':key},body:JSON.stringify({since,records:first?records:[]})});first=false;
-      if(res.status===401)return 'auth';if(res.status===503||res.status===404)return 'noserver';if(!res.ok)throw new Error(String(res.status));
+      if(res.status===401)return 'auth';if(res.status===503||res.status===404)return 'noserver';if(!res.ok)return 'offline';
       const r=await res.json();
       await db.transaction('rw',[db.workers,db.customers,db.txs,db.locker,db.alerts,db.history],async()=>{
         for(const x of r.records){const t=T[x.entity];if(!t)continue;const cur=await t.get(x.id);if(!cur||(cur.u||cur.at||0)<=x.u)await t.put({...x.data,u:x.u})}});
       since=r.cursor;more=!!r.more;try{localStorage.setItem('klog-cursor',String(since))}catch{}}
     if(rows.length)await db.outbox.bulkPut(rows.map(r=>({...r,synced:1})));return 'synced'}
-  finally{busy=false}}
+  catch{return 'offline'}}
+
+// Live channel: the server pings every device the instant any record changes.
+export function startLive(onChange:()=>void,onState:(open:boolean)=>void){
+  const key=getKey();if(!key){onState(false);return()=>{}}
+  let ws:WebSocket|null=null,closed=false,retry=0,timer:any;
+  const open=()=>{if(closed)return;const base=API()||location.origin;
+    try{ws=new WebSocket(base.replace(/^http/,'ws')+'/api/ws?key='+encodeURIComponent(key))}catch{timer=setTimeout(open,5000);return}
+    ws.onopen=()=>{retry=0;onState(true);onChange()};ws.onmessage=e=>{if(e.data!=='pong')onChange()};
+    ws.onclose=()=>{onState(false);if(!closed)timer=setTimeout(open,Math.min(1000*2**retry++,15000))};ws.onerror=()=>{try{ws?.close()}catch{}}};
+  open();const ping=setInterval(()=>{try{if(ws&&ws.readyState===1)ws.send('ping')}catch{}},25000);
+  return()=>{closed=true;clearInterval(ping);clearTimeout(timer);try{ws?.close()}catch{}}}

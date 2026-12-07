@@ -33,3 +33,5 @@ details>summary{cursor:pointer;color:var(--mut);font-weight:600;min-height:44px;
 
 .num{unicode-bidi:isolate}.inp.num{direction:ltr;text-align:start}.paper{direction:ltr}[dir=rtl] .paper{direction:ltr}
 @media print{.noprint{display:none!important}.print-only{display:block!important}}
+
+@keyframes spin{to{transform:rotate(360deg)}}.spin{display:inline-flex;animation:spin 1s linear infinite}
